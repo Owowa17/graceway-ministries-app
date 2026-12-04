@@ -1,3 +1,4 @@
+
 name: graceway_ministries_app
 description: "Graceway & Healing Ministries App"
 publish_to: 'none'
@@ -10,13 +11,18 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+
   cupertino_icons: ^1.0.6
   http: ^1.2.0
   url_launcher: ^6.2.6
 
+  # Graceway Radio audio streaming
+  just_audio: ^0.9.36
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
+
   flutter_lints: ^3.0.0
   flutter_launcher_icons: ^0.14.4
 
