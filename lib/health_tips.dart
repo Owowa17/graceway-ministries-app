@@ -68,14 +68,39 @@ class _HealthTipCardState extends State<HealthTipCard> {
   }
 
   Future<void> _share(_Tip tip) async {
-    final message = 'Daily Health Tip: ${tip.text}\n\n'
+    // ✅ FIXED: Now includes the Bible verse if it exists
+    final message =
+        'Daily Health Tip: ${tip.text}\n\n'
+        '${tip.verse != null ? '${tip.verse}\n\n' : ''}'
         '- Graceway Healing Ministries\n'
         'Get the free app: $_appLink';
-    final uri = Uri.parse('https://wa.me/?text=${Uri.encodeComponent(message)}');
+
+    final uri = Uri.parse(
+      'https://wa.me/?text=${Uri.encodeComponent(message)}',
+    );
+
     try {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } catch (_) {
-      // If WhatsApp cannot open, do nothing.
+      final opened = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+
+      // ✅ FIXED: Show a message if WhatsApp fails to open
+      if (!opened && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not open WhatsApp. Please try again.'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('An error occurred while trying to share.'),
+          ),
+        );
+      }
     }
   }
 
