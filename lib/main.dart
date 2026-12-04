@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'helpers.dart';
 import 'community.dart';
 import 'health_tips.dart';
+import 'live.dart'; // ✅ Imports the new Live Radio page
 
 void main() => runApp(const GracewayApp());
 
@@ -103,7 +104,7 @@ class _HomeShellState extends State<HomeShell> {
       body: _pages[_index],
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
-        indicatorColor: kGold.withValues(alpha: 0.35), 
+        indicatorColor: kGold.withValues(alpha: 0.35),
         onDestinationSelected: (i) => setState(() => _index = i),
         destinations: const [
           NavigationDestination(icon: Icon(Icons.home_outlined), label: 'Home'),
@@ -169,27 +170,19 @@ class _HomePageState extends State<HomePage> {
 
     try {
       final request = http.Request('POST', Uri.parse(kScriptUrl));
-
-      // ✅ Stop automatic redirects so we can handle the 302 response
       request.followRedirects = false; 
-
       request.bodyFields = {
         'type': 'generate_video',
         'title': _title,
         'text': videoText,
       };
 
-      final streamedResponse = await client
-          .send(request)
-          .timeout(const Duration(seconds: 20));
+      final streamedResponse = await client.send(request).timeout(const Duration(seconds: 20));
 
-      // ✅ Handle the 302 Redirect from Google Apps Script
       if (streamedResponse.statusCode == 302) {
         final redirectUrl = streamedResponse.headers['location'];
-
         if (redirectUrl != null) {
           final finalResponse = await http.get(Uri.parse(redirectUrl));
-
           if (finalResponse.statusCode == 200) {
             final data = jsonDecode(finalResponse.body);
             if (data['status'] == 'success') {
@@ -197,15 +190,9 @@ class _HomePageState extends State<HomePage> {
             } else {
               say(context, '❌ Server error: ${data['message']}');
             }
-          } else {
-            say(context, '❌ Error fetching result: ${finalResponse.statusCode}');
           }
-        } else {
-          say(context, '❌ Redirect URL missing.');
         }
-      } 
-      // ✅ Handle direct 200 Success
-      else if (streamedResponse.statusCode == 200) {
+      } else if (streamedResponse.statusCode == 200) {
         final response = await http.Response.fromStream(streamedResponse);
         final data = jsonDecode(response.body);
         if (data['status'] == 'success') {
@@ -213,8 +200,6 @@ class _HomePageState extends State<HomePage> {
         } else {
           say(context, '❌ Server error: ${data['message']}');
         }
-      } else {
-        say(context, '❌ HTTP Error: ${streamedResponse.statusCode}');
       }
     } catch (e) {
       say(context, '❌ Network error: $e');
@@ -333,6 +318,67 @@ class _HomePageState extends State<HomePage> {
 
             const SizedBox(height: 8), 
 
+            // ✅ NEW: Graceway Live Radio Card
+            GestureDetector(
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (context) => const LivePage()),
+                );
+              },
+              child: Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [kBlue, Color(0xFF1E4A9C)],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.circular(16),
+                  boxShadow: [
+                    BoxShadow(
+                      color: kBlue.withValues(alpha: 0.3),
+                      blurRadius: 10,
+                      offset: const Offset(0, 5),
+                    )
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.2),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.radio, color: kGold, size: 30),
+                    ),
+                    const SizedBox(width: 16),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.circle, color: Colors.red, size: 10),
+                              SizedBox(width: 6),
+                              Text('LIVE NOW', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold, fontSize: 11)),
+                            ],
+                          ),
+                          SizedBox(height: 4),
+                          Text('Graceway Live', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                          Text('Tap to listen to worship & prayer', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.play_circle_fill, color: kGold, size: 36),
+                  ],
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 16), 
+            
             // ✅ HEALTH TIPS UI
             const HealthTipCard(),
             const SizedBox(height: 24), 
