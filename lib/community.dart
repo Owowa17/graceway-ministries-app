@@ -1,10 +1,13 @@
+
 import 'dart:convert';
-import 'package:flutter/material.dart';
+
+import 'package:material_ui/material_ui.dart';
 import 'package:http/http.dart' as http;
+
 import 'helpers.dart';
 
 // ============================================================
-//  COMMUNITY: Grace Wall + Need Help
+// COMMUNITY: GRACE WALL + NEED HELP
 // ============================================================
 
 class CommunityPage extends StatelessWidget {
@@ -42,14 +45,20 @@ class CommunityPage extends StatelessWidget {
   }
 }
 
+// ============================================================
+// GRACE WALL
+// ============================================================
+
 class GraceWallTab extends StatefulWidget {
   const GraceWallTab({super.key});
+
   @override
   State<GraceWallTab> createState() => _GraceWallTabState();
 }
 
 class _GraceWallTabState extends State<GraceWallTab> {
   List<Map<String, dynamic>> items = [];
+
   bool loading = true;
   bool failed = false;
 
@@ -60,25 +69,55 @@ class _GraceWallTabState extends State<GraceWallTab> {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
+
+    setState(() {
+      loading = true;
+    });
+
     bool bad = false;
     List<Map<String, dynamic>> next = [];
+
     try {
-      final uri = Uri.parse(kScriptUrl)
-          .replace(queryParameters: {'action': 'testimonies'});
-      final res = await http.get(uri).timeout(const Duration(seconds: 20));
-      if (res.statusCode == 200) {
-        final data = jsonDecode(res.body) as Map<String, dynamic>;
-        final list = (data['items'] as List?) ?? [];
-        next = list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      final uri = Uri.parse(kScriptUrl).replace(
+        queryParameters: {
+          'action': 'testimonies',
+        },
+      );
+
+      final response = await http
+          .get(uri)
+          .timeout(const Duration(seconds: 20));
+
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+
+        if (decoded is Map && decoded['items'] is List) {
+          final list = decoded['items'] as List;
+
+          next = list
+              .whereType<Map>()
+              .map(
+                (item) => Map<String, dynamic>.from(item),
+              )
+              .toList();
+        } else {
+          bad = true;
+        }
       } else {
         bad = true;
       }
-    } catch (_) {
+    } catch (error) {
       bad = true;
     }
+
     if (!mounted) return;
+
     setState(() {
-      if (!bad) items = next;
+      if (!bad) {
+        items = next;
+      }
+
       failed = bad;
       loading = false;
     });
@@ -89,32 +128,55 @@ class _GraceWallTabState extends State<GraceWallTab> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(24),
+        ),
+      ),
       builder: (_) => const TestimonyForm(),
     );
   }
 
-  Widget _card(Map<String, dynamic> t) {
-    final name = (t['name'] ?? 'Anonymous').toString();
-    final text = (t['text'] ?? '').toString();
-    final date = (t['date'] ?? '').toString();
+  Widget _card(Map<String, dynamic> testimony) {
+    final name =
+        (testimony['name'] ?? 'Anonymous').toString();
+
+    final text =
+        (testimony['text'] ?? '').toString();
+
+    final date =
+        (testimony['date'] ?? '').toString();
+
     return Card(
       color: Colors.white,
       elevation: 0,
       margin: const EdgeInsets.only(bottom: 12),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: kGold.withOpacity(0.4)),
+        side: BorderSide(
+          color: kGold.withValues(alpha: 0.4),
+        ),
       ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(text, style: const TextStyle(fontSize: 15, height: 1.5)),
+            Text(
+              text,
+              style: const TextStyle(
+                fontSize: 15,
+                height: 1.5,
+              ),
+            ),
             const SizedBox(height: 10),
             Row(
               children: [
-                const Icon(Icons.favorite, size: 14, color: kGold),
+                const Icon(
+                  Icons.favorite,
+                  size: 14,
+                  color: kGold,
+                ),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
@@ -146,45 +208,67 @@ class _GraceWallTabState extends State<GraceWallTab> {
           const SectionCard(
             title: 'Grace Wall',
             child: Text(
-                'Read what God has done, and share your own story to encourage others.'),
+              'Read what God has done, and share your own story '
+              'to encourage others.',
+            ),
           ),
+
+          const SizedBox(height: 8),
+
           FilledButton.icon(
             style: FilledButton.styleFrom(
               backgroundColor: kBlue,
+              foregroundColor: Colors.white,
               padding: const EdgeInsets.symmetric(vertical: 14),
             ),
             onPressed: _share,
             icon: const Icon(Icons.edit_outlined),
             label: const Text('Share your testimony'),
           ),
+
           const SizedBox(height: 14),
+
           if (loading && items.isEmpty)
             const Center(
               child: Padding(
                 padding: EdgeInsets.all(24),
-                child: CircularProgressIndicator(),
+                child: CircularProgressIndicator(
+                  color: kGold,
+                ),
               ),
             ),
+
           if (failed && items.isEmpty)
             const SectionCard(
               title: 'Could not load',
-              child: Text('Check your internet and pull down to try again.'),
+              child: Text(
+                'Check your internet and pull down to try again.',
+              ),
             ),
+
           if (!loading && !failed && items.isEmpty)
             const SectionCard(
               title: 'Be the first',
-              child:
-                  Text('No testimonies yet. Share what God has done for you.'),
+              child: Text(
+                'No testimonies yet. Share what God has done for you.',
+              ),
             ),
-          for (final t in items) _card(t),
+
+          for (final testimony in items)
+            _card(testimony),
         ],
       ),
     );
   }
 }
 
+// ============================================================
+// TESTIMONY FORM
+// ============================================================
+
 class TestimonyForm extends StatefulWidget {
   const TestimonyForm({super.key});
+
   @override
   State<TestimonyForm> createState() => _TestimonyFormState();
 }
@@ -192,6 +276,7 @@ class TestimonyForm extends StatefulWidget {
 class _TestimonyFormState extends State<TestimonyForm> {
   final _name = TextEditingController();
   final _text = TextEditingController();
+
   bool _showName = true;
   bool _sending = false;
 
@@ -203,30 +288,63 @@ class _TestimonyFormState extends State<TestimonyForm> {
   }
 
   Future<void> _submit() async {
-    final text = _text.text.trim();
-    if (text.length < 15) {
-      say(context, 'Please write a little more of your testimony');
+    if (_sending) return;
+
+    final testimonyText = _text.text.trim();
+
+    if (testimonyText.length < 15) {
+      say(context, 'Please write a little more of your testimony.');
       return;
     }
-    setState(() => _sending = true);
-    final ok = await postToScript({
-      'type': 'testimony',
-      'name': _name.text.trim(),
-      'text': text,
-      'showName': _showName.toString(),
+
+    if (testimonyText.length > 600) {
+      say(context, 'Your testimony must not exceed 600 characters.');
+      return;
+    }
+
+    setState(() {
+      _sending = true;
     });
+
+    bool success = false;
+
+    try {
+      success = await postToScript({
+        'type': 'testimony',
+        'name': _name.text.trim(),
+        'text': testimonyText,
+        'showName': _showName.toString(),
+      });
+    } catch (error) {
+      success = false;
+    }
+
     if (!mounted) return;
-    setState(() => _sending = false);
+
+    setState(() {
+      _sending = false;
+    });
+
     final messenger = ScaffoldMessenger.of(context);
-    if (ok) {
+
+    if (success) {
       Navigator.of(context).pop();
-      messenger.showSnackBar(const SnackBar(
-        content: Text('Thank you! Your testimony will appear after review.'),
-      ));
+
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Thank you! Your testimony will appear after review.',
+          ),
+        ),
+      );
     } else {
-      messenger.showSnackBar(const SnackBar(
-        content: Text('Could not send. Check your internet and try again.'),
-      ));
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not send. Check your internet and try again.',
+          ),
+        ),
+      );
     }
   }
 
@@ -236,7 +354,7 @@ class _TestimonyFormState extends State<TestimonyForm> {
       padding: EdgeInsets.only(
         left: 20,
         right: 20,
-        top: 20,
+        top: 24,
         bottom: MediaQuery.of(context).viewInsets.bottom + 20,
       ),
       child: SingleChildScrollView(
@@ -252,47 +370,71 @@ class _TestimonyFormState extends State<TestimonyForm> {
                 fontWeight: FontWeight.w700,
               ),
             ),
-            const SizedBox(height: 12),
+
+            const SizedBox(height: 16),
+
             TextField(
               controller: _name,
+              textCapitalization: TextCapitalization.words,
               decoration: const InputDecoration(
                 labelText: 'Your name (optional)',
                 border: OutlineInputBorder(),
               ),
             ),
+
             const SizedBox(height: 12),
+
             TextField(
               controller: _text,
               maxLines: 6,
               maxLength: 600,
+              textCapitalization: TextCapitalization.sentences,
               decoration: const InputDecoration(
                 labelText: 'What has God done for you?',
                 alignLabelWithHint: true,
                 border: OutlineInputBorder(),
               ),
             ),
+
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               value: _showName,
-              activeColor: kBlue,
+              activeThumbColor: kBlue,
               title: const Text('Show my name'),
-              onChanged: (v) => setState(() => _showName = v),
+              onChanged: _sending
+                  ? null
+                  : (value) {
+                      setState(() {
+                        _showName = value;
+                      });
+                    },
             ),
+
             const Text(
-              'Testimonies are reviewed before they appear. Please do not include phone numbers, addresses or other private details.',
+              'Testimonies are reviewed before they appear. '
+              'Please do not include phone numbers, addresses '
+              'or other private details.',
               style: TextStyle(
-                  fontSize: 12, height: 1.4, color: Colors.black54),
+                fontSize: 12,
+                height: 1.4,
+                color: Colors.black54,
+              ),
             ),
+
             const SizedBox(height: 14),
+
             SizedBox(
               width: double.infinity,
               child: FilledButton(
                 style: FilledButton.styleFrom(
                   backgroundColor: kBlue,
+                  foregroundColor: Colors.white,
                   padding: const EdgeInsets.symmetric(vertical: 14),
                 ),
                 onPressed: _sending ? null : _submit,
-                child: Text(_sending ? 'Sending...' : 'Submit testimony'),
+                child: Text(
+                  _sending ? 'Sending...' : 'Submit testimony',
+                ),
               ),
             ),
           ],
@@ -302,19 +444,32 @@ class _TestimonyFormState extends State<TestimonyForm> {
   }
 }
 
+// ============================================================
+// NEED HELP TAB
+// ============================================================
+
 class NeedHelpTab extends StatefulWidget {
   const NeedHelpTab({super.key});
+
   @override
   State<NeedHelpTab> createState() => _NeedHelpTabState();
 }
 
 class _NeedHelpTabState extends State<NeedHelpTab> {
-  static const _needs = ['Food', 'Rent', 'School fees', 'Counselling', 'Other'];
+  static const List<String> _needs = [
+    'Food',
+    'Rent',
+    'School fees',
+    'Counselling',
+    'Other',
+  ];
 
   final _name = TextEditingController();
   final _contact = TextEditingController();
   final _details = TextEditingController();
+
   String? _need;
+
   bool _urgent = false;
   bool _sending = false;
 
@@ -327,40 +482,70 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
   }
 
   Future<void> _submit() async {
+    if (_sending) return;
+
     if (_need == null) {
-      say(context, 'Please choose what you need help with');
+      say(context, 'Please choose what you need help with.');
       return;
     }
+
     if (_contact.text.trim().isEmpty) {
-      say(context, 'Please add a phone or WhatsApp number so we can reach you');
+      say(
+        context,
+        'Please add a phone or WhatsApp number so we can reach you.',
+      );
       return;
     }
+
     if (_details.text.trim().isEmpty) {
-      say(context, 'Please tell us a little about your need');
+      say(context, 'Please tell us a little about your need.');
       return;
     }
-    setState(() => _sending = true);
-    final ok = await postToScript({
-      'type': 'help',
-      'name': _name.text.trim(),
-      'contact': _contact.text.trim(),
-      'need': _need!,
-      'details': _details.text.trim(),
-      'urgent': _urgent.toString(),
+
+    setState(() {
+      _sending = true;
     });
+
+    bool success = false;
+
+    try {
+      success = await postToScript({
+        'type': 'help',
+        'name': _name.text.trim(),
+        'contact': _contact.text.trim(),
+        'need': _need!,
+        'details': _details.text.trim(),
+        'urgent': _urgent.toString(),
+      });
+    } catch (error) {
+      success = false;
+    }
+
     if (!mounted) return;
-    setState(() => _sending = false);
-    if (ok) {
+
+    setState(() {
+      _sending = false;
+    });
+
+    if (success) {
       _name.clear();
       _contact.clear();
       _details.clear();
+
       setState(() {
         _need = null;
         _urgent = false;
       });
-      say(context, 'Request received. Our care team will reach out to you.');
+
+      say(
+        context,
+        'Request received. Our care team will reach out to you.',
+      );
     } else {
-      say(context, 'Could not send. Check your internet and try again.');
+      say(
+        context,
+        'Could not send. Check your internet and try again.',
+      );
     }
   }
 
@@ -372,40 +557,63 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
         OutlinedButton.icon(
           style: OutlinedButton.styleFrom(
             foregroundColor: kRed,
-            side: const BorderSide(color: kRed, width: 1.5),
+            side: const BorderSide(
+              color: kRed,
+              width: 1.5,
+            ),
             padding: const EdgeInsets.symmetric(vertical: 14),
           ),
           onPressed: () => showUrgentHelp(context),
           icon: const Icon(Icons.health_and_safety_outlined),
           label: const Text('Urgent help and emergency numbers'),
         ),
+
         const SizedBox(height: 14),
+
         const SectionCard(
           title: 'Ask for help',
           child: Text(
-              'Tell us what you need. Only our care team sees this. Please do not share bank details or ID numbers.'),
+            'Tell us what you need. Only our care team sees this. '
+            'Please do not share bank details or ID numbers.',
+          ),
         ),
+
         const Text(
           'What do you need help with?',
-          style: TextStyle(color: kBlue, fontWeight: FontWeight.w700),
+          style: TextStyle(
+            color: kBlue,
+            fontWeight: FontWeight.w700,
+          ),
         ),
+
         const SizedBox(height: 8),
+
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
-            for (final n in _needs)
+            for (final need in _needs)
               ChoiceChip(
-                label: Text(n),
-                selected: _need == n,
-                selectedColor: kGold.withOpacity(0.35),
-                onSelected: (v) => setState(() => _need = v ? n : null),
+                label: Text(need),
+                selected: _need == need,
+                selectedColor: kGold.withValues(alpha: 0.35),
+                onSelected: _sending
+                    ? null
+                    : (selected) {
+                        setState(() {
+                          _need = selected ? need : null;
+                        });
+                      },
               ),
           ],
         ),
+
         const SizedBox(height: 14),
+
         TextField(
           controller: _name,
+          enabled: !_sending,
+          textCapitalization: TextCapitalization.words,
           decoration: const InputDecoration(
             labelText: 'Your name (optional)',
             filled: true,
@@ -413,9 +621,12 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
             border: OutlineInputBorder(),
           ),
         ),
+
         const SizedBox(height: 12),
+
         TextField(
           controller: _contact,
+          enabled: !_sending,
           keyboardType: TextInputType.phone,
           decoration: const InputDecoration(
             labelText: 'Phone or WhatsApp number',
@@ -424,9 +635,12 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
             border: OutlineInputBorder(),
           ),
         ),
+
         const SizedBox(height: 12),
+
         TextField(
           controller: _details,
+          enabled: !_sending,
           maxLines: 5,
           decoration: const InputDecoration(
             labelText: 'Tell us about your need',
@@ -436,25 +650,38 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
             border: OutlineInputBorder(),
           ),
         ),
+
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           value: _urgent,
-          activeColor: kRed,
+          activeThumbColor: kRed,
           title: const Text('This is urgent'),
-          onChanged: (v) => setState(() => _urgent = v),
+          onChanged: _sending
+              ? null
+              : (value) {
+                  setState(() {
+                    _urgent = value;
+                  });
+                },
         ),
+
         const SizedBox(height: 6),
+
         SizedBox(
           width: double.infinity,
           child: FilledButton(
             style: FilledButton.styleFrom(
               backgroundColor: kBlue,
+              foregroundColor: Colors.white,
               padding: const EdgeInsets.symmetric(vertical: 14),
             ),
             onPressed: _sending ? null : _submit,
-            child: Text(_sending ? 'Sending...' : 'Submit Request'),
+            child: Text(
+              _sending ? 'Sending...' : 'Submit Request',
+            ),
           ),
         ),
+
         const SizedBox(height: 20),
       ],
     );
