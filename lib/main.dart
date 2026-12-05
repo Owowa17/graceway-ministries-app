@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 
@@ -146,11 +145,11 @@ class _HomeShellState extends State<HomeShell> {
     'Community',
   ];
 
-  static const List<Widget> _pages = [
-    HomePage(),
-    SermonsPage(),
-    EventsPage(),
-    GivePage(),
+  final List<Widget> _pages = [
+    const HomePage(),
+    const SermonsPage(),
+    const EventsPage(),
+    const GivePage(),
     CommunityPage(),
   ];
 
@@ -269,8 +268,7 @@ class _HomePageState extends State<HomePage> {
       setState(() {
         _title = decoded['title']?.toString() ?? 'Daily Grace';
         _verse = decoded['verse']?.toString() ?? '';
-        _message =
-            decoded['message']?.toString() ?? 'No message today.';
+        _message = decoded['message']?.toString() ?? 'No message today.';
         _prayer = decoded['prayer']?.toString() ?? '';
       });
     } catch (error) {
@@ -329,13 +327,10 @@ class _HomePageState extends State<HomePage> {
 
       if (streamedResponse.statusCode >= 300 &&
           streamedResponse.statusCode < 400) {
-        final redirectUrl =
-            streamedResponse.headers['location'];
+        final redirectUrl = streamedResponse.headers['location'];
 
         if (redirectUrl == null) {
-          showResult(
-            'Server redirect did not provide a destination.',
-          );
+          showResult('Server redirect did not provide a destination.');
           return;
         }
 
@@ -346,13 +341,9 @@ class _HomePageState extends State<HomePage> {
           return;
         }
 
-        response = await client
-            .get(uri)
-            .timeout(const Duration(seconds: 20));
+        response = await client.get(uri).timeout(const Duration(seconds: 20));
       } else {
-        response = await http.Response.fromStream(
-          streamedResponse,
-        );
+        response = await http.Response.fromStream(streamedResponse);
       }
 
       if (!mounted) return;
@@ -361,9 +352,7 @@ class _HomePageState extends State<HomePage> {
         final decoded = jsonDecode(response.body);
 
         if (decoded is Map && decoded['status'] == 'success') {
-          showResult(
-            'Video queued! The bot will process it shortly.',
-          );
+          showResult('Video queued! The bot will process it shortly.');
         } else {
           final serverMessage = decoded is Map
               ? decoded['message']?.toString() ?? 'Unknown error'
@@ -372,14 +361,10 @@ class _HomePageState extends State<HomePage> {
           showResult('Server error: $serverMessage');
         }
       } else {
-        showResult(
-          'Video request failed: HTTP ${response.statusCode}',
-        );
+        showResult('Video request failed: HTTP ${response.statusCode}');
       }
     } on TimeoutException {
-      showResult(
-        'Request timed out. Please try again.',
-      );
+      showResult('Request timed out. Please try again.');
     } catch (error) {
       showResult('Network error: $error');
     } finally {
@@ -402,9 +387,7 @@ class _HomePageState extends State<HomePage> {
         '$_title\n\n$_verse\n\n$_message\n\nPrayer: $_prayer';
 
     try {
-      await Clipboard.setData(
-        ClipboardData(text: textToShare),
-      );
+      await Clipboard.setData(ClipboardData(text: textToShare));
 
       if (!mounted) return;
 
@@ -452,9 +435,7 @@ class _HomePageState extends State<HomePage> {
               child: CircleAvatar(
                 radius: 50,
                 backgroundColor: kGold.withValues(alpha: 0.2),
-                backgroundImage: const AssetImage(
-                  'assets/pastor.png',
-                ),
+                backgroundImage: const AssetImage('assets/pastor.png'),
               ),
             ),
 
@@ -508,9 +489,7 @@ class _HomePageState extends State<HomePage> {
                     const Center(
                       child: Padding(
                         padding: EdgeInsets.all(16),
-                        child: CircularProgressIndicator(
-                          color: kGold,
-                        ),
+                        child: CircularProgressIndicator(color: kGold),
                       ),
                     )
                   else ...[
@@ -549,14 +528,12 @@ class _HomePageState extends State<HomePage> {
                     const Divider(height: 32),
 
                     Row(
-                      mainAxisAlignment:
-                          MainAxisAlignment.spaceEvenly,
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
                         Flexible(
                           child: TextButton.icon(
-                            onPressed: _generatingVideo
-                                ? null
-                                : _generateShort,
+                            onPressed:
+                                _generatingVideo ? null : _generateShort,
                             icon: _generatingVideo
                                 ? const SizedBox(
                                     width: 16,
@@ -571,9 +548,7 @@ class _HomePageState extends State<HomePage> {
                                     color: kBlue,
                                   ),
                             label: Text(
-                              _generatingVideo
-                                  ? 'Queueing...'
-                                  : 'Create Short',
+                              _generatingVideo ? 'Queueing...' : 'Create Short',
                               style: const TextStyle(
                                 color: kBlue,
                                 fontWeight: FontWeight.bold,
@@ -652,8 +627,7 @@ class _HomePageState extends State<HomePage> {
 
                     const Expanded(
                       child: Column(
-                        crossAxisAlignment:
-                            CrossAxisAlignment.start,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Row(
                             children: [
@@ -730,7 +704,6 @@ class SermonsPage extends StatelessWidget {
   static const List<List<String>> _sermons = [
     ['Grace That Restores', 'Sunday Service'],
     ['Walking in Healing', 'Midweek Service'],
-    ['Faith for the Journey', 'Sunday Service'],
   ];
 
   @override
@@ -738,8 +711,7 @@ class SermonsPage extends StatelessWidget {
     return ListView.separated(
       padding: const EdgeInsets.all(16),
       itemCount: _sermons.length,
-      separatorBuilder: (_, __) =>
-          const SizedBox(height: 10),
+      separatorBuilder: (_, __) => const SizedBox(height: 10),
       itemBuilder: (context, index) {
         return Card(
           color: Colors.white,
@@ -754,9 +726,7 @@ class SermonsPage extends StatelessWidget {
             ),
             title: Text(
               _sermons[index][0],
-              style: const TextStyle(
-                fontWeight: FontWeight.w600,
-              ),
+              style: const TextStyle(fontWeight: FontWeight.w600),
             ),
             subtitle: Text(_sermons[index][1]),
             trailing: const Icon(
@@ -766,9 +736,7 @@ class SermonsPage extends StatelessWidget {
             onTap: () {
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(
-                  content: Text(
-                    'Audio and video playback coming soon',
-                  ),
+                  content: Text('Audio and video playback coming soon'),
                 ),
               );
             },
@@ -787,7 +755,6 @@ class EventsPage extends StatelessWidget {
   const EventsPage({super.key});
 
   static const List<List<String>> _events = [
-    ['Sunday Worship Service', 'Every Sunday, 9:00 AM'],
     ['Midweek Prayer Meeting', 'Every Wednesday, 6:00 PM'],
     ['Healing Night', 'Last Friday of the month, 7:00 PM'],
   ];
@@ -853,9 +820,7 @@ class GivePage extends StatelessWidget {
 
               const Text(
                 'Account Number: 6011920596',
-                style: TextStyle(
-                  fontWeight: FontWeight.w700,
-                ),
+                style: TextStyle(fontWeight: FontWeight.w700),
               ),
 
               const SizedBox(height: 10),
@@ -871,9 +836,7 @@ class GivePage extends StatelessWidget {
 
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
-                        content: Text(
-                          'Account number copied',
-                        ),
+                        content: Text('Account number copied'),
                       ),
                     );
                   } catch (error) {
@@ -881,9 +844,7 @@ class GivePage extends StatelessWidget {
 
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
-                        content: Text(
-                          'Unable to copy account number',
-                        ),
+                        content: Text('Unable to copy account number'),
                       ),
                     );
                   }
