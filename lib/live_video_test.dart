@@ -25,7 +25,7 @@ class _LiveVideoTestPageState extends State<LiveVideoTestPage> {
 
   // Same value as GRACEWAY_TEST_SECRET in Cloudflare.
   // Test only: anyone can extract this from the APK. Remove after testing.
-  static const String _testSecret = 'PASTE_TEST_SECRET_HERE';
+  static const String _testSecret = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJBUElRd3hzUlhFSFNZckMiLCJzdWIiOiJncmFjZXdheS1ob3N0IiwibmJmIjoxNzk2NDg1ODMxLCJleHAiOjE3OTY0OTMwMzEsInZpZGVvIjp7InJvb20iOiJncmFjZXdheS10ZXN0Iiwicm9vbUpvaW4iOnRydWUsImNhblB1Ymxpc2giOnRydWUsImNhblB1Ymxpc2hEYXRhIjp0cnVlLCJjYW5TdWJzY3JpYmUiOnRydWV9fQ.brKlHS3NKNZ8Z-Z5V7g22Trd2Yb3K2mD9lH6AZdmQLc';
 
   @override
   void initState() {
