@@ -26,12 +26,12 @@ class GracewayRadioConfig {
 // ============================================================
 
 class GracewayLiveConfig {
-  // Your Worker address, no trailing slash
+  // Worker address: no trailing slash, no /token
   static const String workerUrl =
-      'https://graceway-live-api.YOUR-SUBDOMAIN.workers.dev';
+      'https://graceway-live-api.gracewayandhealingministries.workers.dev';
 
-  // Same as GRACEWAY_TEST_SECRET in Cloudflare (TEST ONLY)
-  static const String testSecret = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJBUElRd3hzUlhFSFNZckMiLCJzdWIiOiJncmFjZXdheS1ob3N0IiwibmJmIjoxNzk2NDkzNzg3LCJleHAiOjE3OTY1MDA5ODcsInZpZGVvIjp7InJvb20iOiJncmFjZXdheS10ZXN0Iiwicm9vbUpvaW4iOnRydWUsImNhblB1Ymxpc2giOnRydWUsImNhblB1Ymxpc2hEYXRhIjp0cnVlLCJjYW5TdWJzY3JpYmUiOnRydWV9fQ.alo64Yq-bOZCyfRVF1v8VcynMzpEzRspy9R70-O8avY';
+  // Must match GRACEWAY_TEST_SECRET in Cloudflare (TEST ONLY)
+  static const String testSecret = 'eyJhbGciOiJIUzI1NiIsInReyJpc3MiOiJBUElRd3hzUlhFSFNZckMiLCJzdWIiOiJncmFjZXdheS1ob3N0IiwibmJmIjoxNzk2NDkzNzg3LCJleHAiOjE3OTY1MDA5ODcsInZpZGVvIjp7InJvb20iOiJncmFjZXdheS10ZXN0Iiwicm9vbUpvaW4iOnRydWUsImNhblB1Ymxpc2giOnRydWUsImNhblB1Ymxpc2hEYXRhIjp0cnVlLCJjYW5TdWJzY3JpYmUiOnRydWV9fQ.alo64Yq5cCI6IkpXVCJ9.-bOZCyfRVF1v8VcynMzpEzRspy9R70-O8avY';
 
   // Broadcaster and viewers must use the same room name
   static const String roomName = 'graceway-live';
@@ -50,8 +50,8 @@ class GracewaySocialLinks {
   static const String youtube =
       'https://www.youtube.com/@gracewayhealingministrirs';
 
-  // Paste your app download / install link here
-  static const String install = 'https://owowa17.github.io/graceway-ministries-app/';
+  static const String install =
+      'https://owowa17.github.io/graceway-ministries-app/';
 }
 
 // ============================================================
