@@ -1,4 +1,8 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:livekit_client/livekit_client.dart';
 import 'helpers.dart';
 
@@ -12,11 +16,16 @@ class LiveVideoTestPage extends StatefulWidget {
 class _LiveVideoTestPageState extends State<LiveVideoTestPage> {
   Room? _room;
   bool _isConnecting = true;
+  bool _connected = false;
   String _status = 'Connecting to LiveKit...';
 
-  // ⚠️ PASTE YOUR VALUES FROM THE API RESPONSE HERE
-  final String _serverUrl = 'wss://graceway-live-bztut10d.livekit.cloud'; 
-  final String _token = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJBUElRd3hzUlhFSFNZckMiLCJzdWIiOiJwYXN0b3JfbWljaGFlbCIsIm5iZiI6MTc5NjQ2Mjc4OCwiZXhwIjoxNzk2NDY5OTg4LCJ2aWRlbyI6eyJyb29tIjoiZ3JhY2V3YXktdGVzdCIsInJvb21Kb2luIjp0cnVlLCJjYW5QdWJsaXNoIjp0cnVlLCJjYW5QdWJsaXNoRGF0YSI6dHJ1ZSwiY2FuU3Vic2NyaWJlIjp0cnVlfX0.hzGi1DIwHYrDH-JYUXgTuB-smOL6mB_Mwx6kCP-xuS8'; // Paste the whole long token here
+  // Replace with your real Worker URL (shown on the Worker's page in Cloudflare)
+  static const String _workerUrl =
+      'https://graceway-live-api.YOUR-SUBDOMAIN.workers.dev';
+
+  // Same value as GRACEWAY_TEST_SECRET in Cloudflare.
+  // Test only: anyone can extract this from the APK. Remove after testing.
+  static const String _testSecret = 'PASTE_TEST_SECRET_HERE';
 
   @override
   void initState() {
@@ -24,19 +33,57 @@ class _LiveVideoTestPageState extends State<LiveVideoTestPage> {
     _connectToRoom();
   }
 
+  Future<Map<String, dynamic>> _fetchToken() async {
+    final response = await http
+        .post(
+          Uri.parse('$_workerUrl/token'),
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Graceway-Test-Secret': _testSecret,
+          },
+          body: jsonEncode({
+            'roomName': 'test',
+            'participantName': 'app_user',
+            'role': 'viewer',
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
+
+    final data = jsonDecode(response.body);
+    if (response.statusCode != 200 || data is! Map<String, dynamic>) {
+      final msg = data is Map ? data['error'] : response.body;
+      throw Exception('Token request failed (${response.statusCode}): $msg');
+    }
+    return data;
+  }
+
   Future<void> _connectToRoom() async {
     try {
+      final data = await _fetchToken();
       final room = Room();
-      await room.connect(_serverUrl, _token);
-      
+
+      await room.connect(
+        data['serverUrl'] as String,
+        data['token'] as String,
+      );
+
+      if (!mounted) {
+        await room.disconnect();
+        await room.dispose();
+        return;
+      }
+
       setState(() {
         _room = room;
         _isConnecting = false;
-        _status = 'Connected! Room: ${room.name}';
+        _connected = true;
+        _status = 'Connected! Room: ${room.name ?? data['roomName']}';
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _isConnecting = false;
+        _connected = false;
         _status = 'Connection Failed: $e';
       });
     }
@@ -44,8 +91,11 @@ class _LiveVideoTestPageState extends State<LiveVideoTestPage> {
 
   @override
   void dispose() {
-    _room?.disconnect();
-    _room?.dispose();
+    final room = _room;
+    if (room != null) {
+      room.disconnect();
+      room.dispose();
+    }
     super.dispose();
   }
 
@@ -60,19 +110,22 @@ class _LiveVideoTestPageState extends State<LiveVideoTestPage> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              if (_isConnecting) 
+              if (_isConnecting)
                 const CircularProgressIndicator(color: kBlue)
-              else 
+              else
                 Icon(
-                  _status.contains('Connected') ? Icons.check_circle : Icons.error,
+                  _connected ? Icons.check_circle : Icons.error,
                   size: 80,
-                  color: _status.contains('Connected') ? Colors.green : Colors.red,
+                  color: _connected ? Colors.green : Colors.red,
                 ),
               const SizedBox(height: 20),
               Text(
                 _status,
                 textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
             ],
           ),
