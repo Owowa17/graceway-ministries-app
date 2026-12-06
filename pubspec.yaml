@@ -33,4 +33,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/
-    - assets/audio/offline_loop.mp3
+    - assets/audio/offline_worship.mp3  # ✅ CORRECT NAME
