@@ -16,7 +16,9 @@ import 'helpers.dart';
 // ============================================================
 
 class GracewayRadioConfig {
-  static const String streamUrl = 'https://stream.zeno.fm/0r0xa792kwzuv';
+  // Your radio Worker address, no trailing slash
+  static const String apiUrl =
+      'https://graceway-radio.gracewayandhealingministries.workers.dev';
   static const String stationName = 'Graceway Radio';
   static const String tagline = 'Worship, prayer and the Word of God.';
 }
