@@ -21,6 +21,9 @@ class GracewayRadioConfig {
       'https://graceway-radio.gracewayandhealingministries.workers.dev';
   static const String stationName = 'Graceway Radio';
   static const String tagline = 'Worship, prayer and the Word of God.';
+
+  // Bundled loop that plays when the network is unavailable
+  static const String offlineAsset = 'assets/audio/offline_loop.mp3';
 }
 
 // ============================================================
@@ -76,6 +79,7 @@ class _LivePageState extends State<LivePage> {
   bool _wantPlaying = false;
   bool _syncing = false;
   bool _idle = false;
+  bool _offline = false;
   DateTime _lastSync = DateTime.fromMillisecondsSinceEpoch(0);
 
   String? _errorMessage;
@@ -117,7 +121,8 @@ class _LivePageState extends State<LivePage> {
     _syncing = true;
     _syncTimer?.cancel();
 
-    if (mounted) {
+    // No spinner during background retries while offline
+    if (mounted && !_offline) {
       setState(() {
         _loading = true;
         _errorMessage = null;
@@ -150,6 +155,7 @@ class _LivePageState extends State<LivePage> {
       if (data['status'] != 'playing') {
         await _player.stop();
         _wantPlaying = false;
+        _offline = false;
         if (!mounted) return;
         setState(() {
           _idle = true;
@@ -168,6 +174,8 @@ class _LivePageState extends State<LivePage> {
       final url = data['url'] as String;
       final offset = (data['offsetSeconds'] as num).toInt();
 
+      // Back online: stop looping the offline file and play the schedule
+      await _player.setLoopMode(LoopMode.off);
       await _player.setUrl(url);
       await _player.seek(Duration(seconds: offset) + watch.elapsed);
 
@@ -175,10 +183,13 @@ class _LivePageState extends State<LivePage> {
         unawaited(_player.play().catchError((_) {}));
       }
 
+      _offline = false;
+
       if (!mounted) return;
       setState(() {
         _idle = false;
         _loading = false;
+        _errorMessage = null;
         _program = data['programTitle']?.toString() ?? '';
         _track = data['trackTitle']?.toString() ?? '';
         _nextText = _nextLabel(data['next']);
@@ -188,6 +199,38 @@ class _LivePageState extends State<LivePage> {
         _scheduleSync(Duration(seconds: refresh + 1), autoPlay: true);
       }
     } catch (_) {
+      await _startOfflineFallback();
+    } finally {
+      _syncing = false;
+    }
+  }
+
+  Future<void> _startOfflineFallback() async {
+    try {
+      if (!_offline) {
+        await _player.setAsset(GracewayRadioConfig.offlineAsset);
+        await _player.setLoopMode(LoopMode.one);
+      }
+      _offline = true;
+
+      if (_wantPlaying) {
+        unawaited(_player.play().catchError((_) {}));
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _idle = false;
+        _errorMessage = null;
+        _program = 'Offline mode';
+        _track = 'Graceway offline loop';
+        _nextText = 'Reconnecting to Graceway Radio...';
+      });
+
+      // Keep trying to get back to the live schedule
+      _scheduleSync(const Duration(seconds: 30), autoPlay: _wantPlaying);
+    } catch (_) {
+      _offline = false;
       _wantPlaying = false;
       try {
         await _player.stop();
@@ -196,10 +239,8 @@ class _LivePageState extends State<LivePage> {
       setState(() {
         _loading = false;
         _errorMessage =
-            'Unable to reach Graceway Radio. Please check your connection and try again.';
+            'Unable to reach Graceway Radio. You are currently offline.';
       });
-    } finally {
-      _syncing = false;
     }
   }
 
@@ -312,6 +353,8 @@ class _LivePageState extends State<LivePage> {
                       String status;
                       if (waiting) {
                         status = 'CONNECTING...';
+                      } else if (_offline) {
+                        status = 'OFFLINE MODE';
                       } else if (_idle) {
                         status = 'OFF AIR';
                       } else if (playing) {
