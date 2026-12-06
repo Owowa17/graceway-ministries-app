@@ -28,12 +28,12 @@ class GracewayRadioConfig {
 // ============================================================
 
 class GracewayLiveConfig {
-  // Worker address: no trailing slash, no /token
+  // Live-video Worker address: no trailing slash, no /token
   static const String workerUrl =
-      'https://graceway-live-api.gracewayandhealingministries.workers.dev';
+      'https://graceway-live.gracewayandhealingministries.workers.dev';
 
   // Must match GRACEWAY_TEST_SECRET in Cloudflare (TEST ONLY)
-  static const String testSecret = 'eyJhbGciOiJIUzI1NiIsInReyJpc3MiOiJBUElRd3hzUlhFSFNZckMiLCJzdWIiOiJncmFjZXdheS1ob3N0IiwibmJmIjoxNzk2NDkzNzg3LCJleHAiOjE3OTY1MDA5ODcsInZpZGVvIjp7InJvb20iOiJncmFjZXdheS10ZXN0Iiwicm9vbUpvaW4iOnRydWUsImNhblB1Ymxpc2giOnRydWUsImNhblB1Ymxpc2hEYXRhIjp0cnVlLCJjYW5TdWJzY3JpYmUiOnRydWV9fQ.alo64Yq5cCI6IkpXVCJ9.-bOZCyfRVF1v8VcynMzpEzRspy9R70-O8avY';
+  static const String testSecret = 'PUT-YOUR-REAL-SECRET-HERE';
 
   // Broadcaster and viewers must use the same room name
   static const String roomName = 'graceway-live';
@@ -69,76 +69,156 @@ class LivePage extends StatefulWidget {
 
 class _LivePageState extends State<LivePage> {
   late final AudioPlayer _player;
+  StreamSubscription<PlayerState>? _stateSub;
+  Timer? _syncTimer;
 
   bool _loading = true;
+  bool _wantPlaying = false;
+  bool _syncing = false;
+  bool _idle = false;
+  DateTime _lastSync = DateTime.fromMillisecondsSinceEpoch(0);
+
   String? _errorMessage;
+  String _program = '';
+  String _track = '';
+  String _nextText = '';
 
   @override
   void initState() {
     super.initState();
     _player = AudioPlayer();
-    _prepareRadio();
+    _stateSub = _player.playerStateStream.listen((state) {
+      if (state.processingState == ProcessingState.completed &&
+          _wantPlaying) {
+        _scheduleSync(const Duration(seconds: 1), autoPlay: true);
+      }
+    });
+    _sync(autoPlay: false);
   }
 
-  Future<void> _prepareRadio() async {
-    try {
-      await _player.setUrl(GracewayRadioConfig.streamUrl);
-      if (!mounted) return;
+  void _scheduleSync(Duration delay, {required bool autoPlay}) {
+    _syncTimer?.cancel();
+    _syncTimer = Timer(delay, () => _sync(autoPlay: autoPlay));
+  }
+
+  String _nextLabel(dynamic next) {
+    if (next is! Map) return '';
+    final startsAt = DateTime.tryParse(next['startsAt']?.toString() ?? '');
+    if (startsAt == null) return '';
+    final title = next['title']?.toString() ?? 'Next programme';
+    final t = startsAt.toLocal();
+    final hh = t.hour.toString().padLeft(2, '0');
+    final mm = t.minute.toString().padLeft(2, '0');
+    return 'Up next: $title at $hh:$mm';
+  }
+
+  Future<void> _sync({required bool autoPlay}) async {
+    if (_syncing) return;
+    _syncing = true;
+    _syncTimer?.cancel();
+
+    if (mounted) {
       setState(() {
-        _loading = false;
+        _loading = true;
         _errorMessage = null;
       });
-    } catch (_) {
+    }
+
+    try {
+      // Avoid hammering the server if a track ends instantly
+      final since = DateTime.now().difference(_lastSync);
+      if (since < const Duration(seconds: 3)) {
+        await Future.delayed(const Duration(seconds: 3) - since);
+      }
+      _lastSync = DateTime.now();
+
+      final watch = Stopwatch()..start();
+
+      final response = await http
+          .get(Uri.parse('${GracewayRadioConfig.apiUrl}/now'))
+          .timeout(const Duration(seconds: 15));
+
+      if (response.statusCode != 200) {
+        throw Exception('Server replied ${response.statusCode}');
+      }
+
+      final data = jsonDecode(response.body);
+      if (data is! Map) throw Exception('Unexpected reply');
+
+      final refresh = (data['refreshAfter'] as num?)?.toInt() ?? 60;
+
+      if (data['status'] != 'playing') {
+        await _player.stop();
+        _wantPlaying = false;
+        if (!mounted) return;
+        setState(() {
+          _idle = true;
+          _loading = false;
+          _program = '';
+          _track = '';
+          _nextText = _nextLabel(data['next']);
+        });
+        _scheduleSync(
+          Duration(seconds: refresh.clamp(5, 300).toInt()),
+          autoPlay: false,
+        );
+        return;
+      }
+
+      final url = data['url'] as String;
+      final offset = (data['offsetSeconds'] as num).toInt();
+
+      await _player.setUrl(url);
+      await _player.seek(Duration(seconds: offset) + watch.elapsed);
+
+      if (autoPlay) {
+        unawaited(_player.play().catchError((_) {}));
+      }
+
       if (!mounted) return;
       setState(() {
+        _idle = false;
         _loading = false;
-        _errorMessage =
-            'Unable to connect to Graceway Radio. Please try again.';
+        _program = data['programTitle']?.toString() ?? '';
+        _track = data['trackTitle']?.toString() ?? '';
+        _nextText = _nextLabel(data['next']);
       });
-    }
-  }
 
-  Future<void> _togglePlayback() async {
-    try {
-      if (_player.playing) {
-        await _player.pause();
-      } else {
-        await _player.play();
+      if (_wantPlaying) {
+        _scheduleSync(Duration(seconds: refresh + 1), autoPlay: true);
       }
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Playback failed. Please reconnect.';
-      });
-    }
-  }
-
-  Future<void> _reconnect() async {
-    if (!mounted) return;
-    setState(() {
-      _loading = true;
-      _errorMessage = null;
-    });
-
-    try {
-      await _player.stop();
-      await _player.setUrl(GracewayRadioConfig.streamUrl);
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-      });
-    } catch (_) {
+      _wantPlaying = false;
+      try {
+        await _player.stop();
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         _loading = false;
         _errorMessage =
-            'Connection failed. Please check your internet connection.';
+            'Unable to reach Graceway Radio. Please check your connection and try again.';
       });
+    } finally {
+      _syncing = false;
+    }
+  }
+
+  Future<void> _toggle() async {
+    if (_wantPlaying) {
+      _wantPlaying = false;
+      _syncTimer?.cancel();
+      await _player.pause();
+      if (mounted) setState(() {});
+    } else {
+      _wantPlaying = true;
+      await _sync(autoPlay: true);
     }
   }
 
   @override
   void dispose() {
+    _syncTimer?.cancel();
+    _stateSub?.cancel();
     unawaited(_player.dispose());
     super.dispose();
   }
@@ -174,7 +254,7 @@ class _LivePageState extends State<LivePage> {
                 borderRadius: BorderRadius.circular(28),
                 boxShadow: [
                   BoxShadow(
-                    color: kBlue.withOpacity(0.20),
+                    color: kBlue.withValues(alpha: 0.20),
                     blurRadius: 24,
                     offset: const Offset(0, 12),
                   ),
@@ -186,7 +266,7 @@ class _LivePageState extends State<LivePage> {
                     width: 110,
                     height: 110,
                     decoration: BoxDecoration(
-                      color: Colors.white.withOpacity(0.12),
+                      color: Colors.white.withValues(alpha: 0.12),
                       shape: BoxShape.circle,
                       border: Border.all(color: kGold, width: 2),
                     ),
@@ -222,19 +302,20 @@ class _LivePageState extends State<LivePage> {
                   StreamBuilder<PlayerState>(
                     stream: _player.playerStateStream,
                     builder: (context, snapshot) {
-                      final playerState = snapshot.data;
-                      final playing = playerState?.playing ?? false;
-                      final processingState = playerState?.processingState;
+                      final st = snapshot.data;
+                      final playing = (st?.playing ?? false) && _wantPlaying;
                       final buffering =
-                          processingState == ProcessingState.loading ||
-                              processingState == ProcessingState.buffering;
-                      final waiting = _loading || buffering;
+                          st?.processingState == ProcessingState.loading ||
+                              st?.processingState == ProcessingState.buffering;
+                      final waiting = _loading || (_wantPlaying && buffering);
 
                       String status;
                       if (waiting) {
                         status = 'CONNECTING...';
+                      } else if (_idle) {
+                        status = 'OFF AIR';
                       } else if (playing) {
-                        status = 'NOW PLAYING';
+                        status = 'ON AIR';
                       } else {
                         status = 'READY TO LISTEN';
                       }
@@ -250,17 +331,61 @@ class _LivePageState extends State<LivePage> {
                               letterSpacing: 1.5,
                             ),
                           ),
+                          if (_program.isNotEmpty) ...[
+                            const SizedBox(height: 12),
+                            Text(
+                              _program,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                          if (_track.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              _track,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(color: Colors.white70),
+                            ),
+                          ],
+                          if (_idle) ...[
+                            const SizedBox(height: 10),
+                            const Text(
+                              'Graceway Radio is off air right now. '
+                              'Please check back soon.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                height: 1.4,
+                              ),
+                            ),
+                          ],
+                          if (_nextText.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              _nextText,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: kGold,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 16),
                           SizedBox(
                             width: 82,
                             height: 82,
                             child: ElevatedButton(
-                              onPressed: waiting ? null : _togglePlayback,
+                              onPressed: waiting ? null : _toggle,
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: kGold,
                                 foregroundColor: kBlue,
                                 disabledBackgroundColor:
-                                    kGold.withOpacity(0.5),
+                                    kGold.withValues(alpha: 0.5),
                                 shape: const CircleBorder(),
                                 padding: EdgeInsets.zero,
                               ),
@@ -291,10 +416,11 @@ class _LivePageState extends State<LivePage> {
                       ),
                     ),
                     TextButton.icon(
-                      onPressed: _loading ? null : _reconnect,
+                      onPressed:
+                          _loading ? null : () => _sync(autoPlay: false),
                       icon: const Icon(Icons.refresh, color: kGold),
                       label: const Text(
-                        'Reconnect',
+                        'Try again',
                         style: TextStyle(color: kGold),
                       ),
                     ),
@@ -328,7 +454,7 @@ class _LivePageState extends State<LivePage> {
               decoration: BoxDecoration(
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: kGold.withOpacity(0.45)),
+                border: Border.all(color: kGold.withValues(alpha: 0.45)),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -448,7 +574,7 @@ class GracewayLiveStudioPage extends StatelessWidget {
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(15),
-        border: Border.all(color: kGold.withOpacity(0.35)),
+        border: Border.all(color: kGold.withValues(alpha: 0.35)),
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(15),
@@ -483,7 +609,7 @@ class GracewayLiveStudioPage extends StatelessWidget {
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(15),
-        border: Border.all(color: kGold.withOpacity(0.35)),
+        border: Border.all(color: kGold.withValues(alpha: 0.35)),
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(15),
@@ -650,7 +776,7 @@ class GracewayLiveStudioPage extends StatelessWidget {
             decoration: BoxDecoration(
               color: Colors.white,
               borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: kGold.withOpacity(0.4)),
+              border: Border.all(color: kGold.withValues(alpha: 0.4)),
             ),
             child: const Column(
               crossAxisAlignment: CrossAxisAlignment.start,
