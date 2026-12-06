@@ -18,12 +18,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check offline radio audio exists
+        run: |
+          test -f assets/audio/offline_loop.mp3 || { echo "Missing assets/audio/offline_loop.mp3 - add it to the repo"; exit 1; }
+
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-          cache: 'gradle' # ✅ Speeds up future builds
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -34,41 +37,68 @@ jobs:
       - name: Show Flutter version
         run: flutter --version
 
-      # ✅ 1. Pre-install the specific NDK version to prevent timeout errors
       - name: Install Android NDK
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "ndk;28.2.13676358"
 
-      # 2. Generate the Android folder since it's not in the repo
       - name: Generate missing platform folders
         run: flutter create . --platforms=android
 
-      # ✅ 3. Force Gradle to use the NDK version we just installed
-      - name: Force NDK Version in Gradle
+      - name: Force NDK version in Gradle
         run: |
-          sed -i 's/ndkVersion .*/ndkVersion "28.2.13676358"/' android/app/build.gradle
+          if [ -f android/app/build.gradle ]; then
+            sed -i 's/ndkVersion .*/ndkVersion "28.2.13676358"/' android/app/build.gradle
+          elif [ -f android/app/build.gradle.kts ]; then
+            sed -i 's/ndkVersion = .*/ndkVersion = "28.2.13676358"/' android/app/build.gradle.kts
+          fi
 
-      # 4. Inject INTERNET permission so the Community tab can fetch data
-      - name: Add Internet Permission to Android Manifest
+      - name: Add Android permissions and link queries
         run: |
-          sed -i '/<application/i \    <uses-permission android:name="android.permission.INTERNET" />' android/app/src/main/AndroidManifest.xml
+          python3 - <<'PY'
+          p = "android/app/src/main/AndroidManifest.xml"
+          s = open(p, encoding="utf-8").read()
+
+          names = [
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.CAMERA",
+              "android.permission.RECORD_AUDIO",
+              "android.permission.MODIFY_AUDIO_SETTINGS",
+              "android.permission.BLUETOOTH_CONNECT",
+          ]
+
+          block = ""
+          for n in names:
+              if n + '"' not in s:
+                  block += '    <uses-permission android:name="%s" />\n' % n
+
+          if 'android.permission.BLUETOOTH"' not in s:
+              block += '    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />\n'
+
+          for f in ["android.hardware.camera", "android.hardware.camera.autofocus"]:
+              if f + '"' not in s:
+                  block += '    <uses-feature android:name="%s" android:required="false" />\n' % f
+
+          if "<queries>" not in s:
+              block += '    <queries>\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <data android:scheme="https" />\n        </intent>\n    </queries>\n'
+
+          s = s.replace("<application", block + "    <application", 1)
+          open(p, "w", encoding="utf-8").write(s)
+          PY
+          grep -E "uses-permission|uses-feature|queries" android/app/src/main/AndroidManifest.xml
 
       - name: Get dependencies
         run: flutter pub get
 
-      # 5. Generate your custom app logo
       - name: Generate App Icons
         run: dart run flutter_launcher_icons
 
-      # 6. Analyze code (no-fatal ensures warnings don't break the build)
       - name: Analyze Flutter code
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
-      # 7. Build the actual APK
       - name: Build release APK
         run: flutter build apk --release
 
-      # 8. Upload the APK so you can download it
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
