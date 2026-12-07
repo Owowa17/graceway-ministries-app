@@ -20,7 +20,7 @@ class GracewayLiveConfig {
       'https://graceway-live.gracewayandhealingministries.workers.dev';
 
   // Must match GRACEWAY_TEST_SECRET in Cloudflare
-  static const String testSecret = 'PUT-YOUR-REAL-SECRET-HERE';
+  static const String testSecret = '‎AmazingsweetJesuseveryday1';
 
   // Broadcaster and viewers must use the same room name
   static const String roomName = 'graceway-live';
