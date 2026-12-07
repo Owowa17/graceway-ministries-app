@@ -1,17 +1,27 @@
 import 'dart:async';
 import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
-import 'helpers.dart';
 
-// ✅ Radio Config (Now placed at the top of the file)
+import 'helpers.dart';
+import 'live_studio.dart';
+
+// ============================================================
+// GRACEWAY RADIO CONFIGURATION
+// ============================================================
+
 class GracewayRadioConfig {
   static const String apiUrl =
       'https://graceway-radio.gracewayandhealingministries.workers.dev';
   static const String stationName = 'Graceway Radio';
   static const String tagline = 'Worship, prayer and the Word of God.';
 }
+
+// ============================================================
+// GRACEWAY RADIO PAGE
+// ============================================================
 
 class LivePage extends StatefulWidget {
   const LivePage({super.key});
@@ -37,7 +47,6 @@ class _LivePageState extends State<LivePage> {
   String _track = '';
   String _nextText = '';
 
-  // ✅ Moved inside the class
   static const String _offlineAsset = 'assets/audio/offline_worship.mp3';
 
   @override
@@ -69,7 +78,6 @@ class _LivePageState extends State<LivePage> {
     return 'Up next: $title at $hh:$mm';
   }
 
-  // ✅ Your updated _sync function
   Future<void> _sync({required bool autoPlay}) async {
     if (_syncing) return;
     _syncing = true;
@@ -159,7 +167,6 @@ class _LivePageState extends State<LivePage> {
     }
   }
 
-  // ✅ Your updated _playOfflineFallback function
   Future<void> _playOfflineFallback() async {
     try {
       if (!_isOfflineMode) {
@@ -208,6 +215,9 @@ class _LivePageState extends State<LivePage> {
       if (mounted) setState(() {});
     } else {
       _wantPlaying = true;
+      if (_isOfflineMode) {
+        unawaited(_player.play().catchError((_) {}));
+      }
       await _sync(autoPlay: true);
     }
   }
@@ -234,6 +244,8 @@ class _LivePageState extends State<LivePage> {
           padding: const EdgeInsets.all(20),
           children: [
             const SizedBox(height: 12),
+
+            // RADIO PLAYER CARD
             Container(
               padding: const EdgeInsets.all(28),
               decoration: BoxDecoration(
@@ -306,8 +318,6 @@ class _LivePageState extends State<LivePage> {
                     builder: (context, snapshot) {
                       final st = snapshot.data;
                       final playing = (st?.playing ?? false) && _wantPlaying;
-                      
-                      // ✅ Fixed UI state
                       final waiting = _loading;
 
                       String status;
@@ -316,7 +326,7 @@ class _LivePageState extends State<LivePage> {
                       } else if (_idle) {
                         status = 'OFF AIR';
                       } else if (_isOfflineMode) {
-                        status = 'OFFLINE PLAYBACK';
+                        status = playing ? 'OFFLINE PLAYBACK' : 'OFFLINE MODE';
                       } else if (playing) {
                         status = 'ON AIR';
                       } else {
@@ -354,13 +364,28 @@ class _LivePageState extends State<LivePage> {
                               style: const TextStyle(color: Colors.white70),
                             ),
                           ],
+                          if (_idle) ...[
+                            const SizedBox(height: 10),
+                            const Text(
+                              'Graceway Radio is off air right now. '
+                              'Please check back soon.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                height: 1.4,
+                              ),
+                            ),
+                          ],
                           if (_nextText.isNotEmpty) ...[
                             const SizedBox(height: 8),
                             Text(
                               _nextText,
                               textAlign: TextAlign.center,
                               style: const TextStyle(
-                                  color: kGold, fontSize: 12),
+                                color: kGold,
+                                fontSize: 12,
+                              ),
                             ),
                           ],
                           const SizedBox(height: 16),
@@ -404,15 +429,94 @@ class _LivePageState extends State<LivePage> {
                       onPressed:
                           _loading ? null : () => _sync(autoPlay: false),
                       icon: const Icon(Icons.refresh, color: kGold),
-                      label: const Text('Try again',
-                          style: TextStyle(color: kGold)),
+                      label: const Text(
+                        'Try again',
+                        style: TextStyle(color: kGold),
+                      ),
                     ),
                   ],
                 ],
               ),
             ),
+
             const SizedBox(height: 24),
-            // (You can add your Graceway Live Studio Button and Welcome Text here if you want, or leave it as is)
+
+            const Text(
+              'Welcome to Graceway Radio',
+              style: TextStyle(
+                color: kBlue,
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Stay connected through worship, encouragement, '
+              'prayer and the message of God.',
+              style: TextStyle(height: 1.6, color: Colors.black87),
+            ),
+
+            const SizedBox(height: 24),
+
+            // GRACEWAY LIVE STUDIO ENTRY
+            Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: kGold.withValues(alpha: 0.45)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(Icons.video_camera_front, color: kBlue, size: 28),
+                      SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Graceway Live Studio',
+                          style: TextStyle(
+                            color: kBlue,
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Your ministry broadcasting centre. '
+                    'Go live, watch live and follow Graceway on '
+                    'your favourite platforms.',
+                    style: TextStyle(height: 1.5, color: Colors.black87),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: kBlue,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      ),
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const GracewayLiveStudioPage(),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.video_call),
+                      label: const Text('Open Live Studio'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 24),
           ],
         ),
       ),
