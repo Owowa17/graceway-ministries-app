@@ -19,8 +19,9 @@ class GracewayLiveConfig {
   static const String workerUrl =
       'https://graceway-live.gracewayandhealingministries.workers.dev';
 
-  // Must match GRACEWAY_TEST_SECRET in Cloudflare
-  static const String testSecret = '‎Amazing_Jesusgoodeveryday1';
+  // Must match GRACEWAY_TEST_SECRET in Cloudflare exactly.
+  // Type it by hand with letters and digits only. Do not paste it.
+  static const String testSecret = 'AmazingJesusgoodeveryday1';
 
   // Broadcaster and viewers must use the same room name
   static const String roomName = 'graceway-live';
@@ -42,6 +43,11 @@ class GracewaySocialLinks {
   static const String install =
       'https://owowa17.github.io/graceway-ministries-app/';
 }
+
+// Keeps only visible ASCII characters (no spaces, tabs, line breaks or
+// smart quotes), because HTTP header values must be plain text.
+String _printableAscii(String value) =>
+    value.replaceAll(RegExp(r'[^\x21-\x7E]'), '');
 
 // ============================================================
 // GRACEWAY LIVE STUDIO
@@ -496,18 +502,25 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
     final identity = '${widget.broadcaster ? 'host' : 'viewer'}_'
         '${DateTime.now().millisecondsSinceEpoch}';
 
+    final secret = _printableAscii(GracewayLiveConfig.testSecret);
+    if (secret.isEmpty || secret == 'PUT-YOUR-REAL-SECRET-HERE') {
+      throw Exception('testSecret is not set in live_studio.dart');
+    }
+
+    final pin = widget.broadcaster ? _pin.trim() : '';
+
     final response = await http
         .post(
           Uri.parse('${GracewayLiveConfig.workerUrl}/token'),
           headers: {
             'Content-Type': 'application/json',
-            'X-Graceway-Test-Secret': GracewayLiveConfig.testSecret,
+            'X-Graceway-Test-Secret': secret,
           },
           body: jsonEncode({
             'roomName': GracewayLiveConfig.roomName,
             'participantName': identity,
             'role': widget.broadcaster ? 'broadcaster' : 'viewer',
-            if (widget.broadcaster) 'broadcasterPin': _pin,
+            if (widget.broadcaster) 'broadcasterPin': pin,
           }),
         )
         .timeout(const Duration(seconds: 15));
@@ -559,9 +572,8 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
         });
       }
 
-      final data = await _fetchToken().whenComplete(() {
-        _pin = '';
-      });
+      final data = await _fetchToken();
+      _pin = '';
 
       final room = lk.Room();
       room.addListener(_onRoomChanged);
@@ -592,6 +604,7 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
             : 'Connected. Waiting for the broadcaster...';
       });
     } catch (e) {
+      _pin = '';
       if (!mounted) return;
       setState(() {
         _connecting = false;
