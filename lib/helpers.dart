@@ -1,4 +1,4 @@
-
+import 'dart:convert'; // ✅ ADDED: Required for jsonDecode
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -48,6 +48,7 @@ void say(BuildContext context, String message) {
   );
 }
 
+// ✅ FIXED: Now checks the JSON response from Google Apps Script
 Future<bool> postToScript(Map<String, String> body) async {
   try {
     final response = await http
@@ -57,8 +58,20 @@ Future<bool> postToScript(Map<String, String> body) async {
         )
         .timeout(const Duration(seconds: 20));
 
-    return response.statusCode >= 200 &&
-        response.statusCode < 400;
+    // 1. Check HTTP status first
+    if (response.statusCode < 200 || response.statusCode >= 400) {
+      return false;
+    }
+
+    // 2. Parse the JSON response from Apps Script
+    try {
+      final data = jsonDecode(response.body);
+      // Return true ONLY if the script explicitly says "success"
+      return data['status'] == 'success';
+    } catch (_) {
+      // If it's not valid JSON (e.g., an HTML error page from Google), it's a failure
+      return false;
+    }
   } catch (_) {
     return false;
   }
