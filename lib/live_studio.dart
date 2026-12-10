@@ -17,9 +17,14 @@ import 'helpers.dart';
 class GracewayLiveConfig {
   static const String workerUrl =
       'https://graceway-live.gracewayandhealingministries.workers.dev';
+  // ⚠️ REMINDER: Rotate this secret in Cloudflare once your app is stable.
   static const String testSecret = 'AmazingJesusgoodeveryday1';
   static const String roomName = 'graceway-live';
 }
+
+// ============================================================
+// GRACEWAY SOCIAL LINKS
+// ============================================================
 
 class GracewaySocialLinks {
   static const String facebook = 'https://www.facebook.com/share/19MvaaSmAU/';
@@ -31,16 +36,6 @@ class GracewaySocialLinks {
 
 String _printableAscii(String value) =>
     value.replaceAll(RegExp(r'[^\x21-\x7E]'), '');
-
-// ============================================================
-// VIRTUAL GIFT CATALOG
-// ============================================================
-final List<Map<String, dynamic>> giftCatalog = [
-  {'name': 'Rose', 'cost': 10, 'icon': Icons.local_florist, 'color': Colors.red},
-  {'name': 'Prayer Hands', 'cost': 20, 'icon': Icons.volunteer_activism, 'color': Colors.amber},
-  {'name': 'Crown', 'cost': 50, 'icon': Icons.workspace_premium, 'color': Colors.purple},
-  {'name': 'Anointing Oil', 'cost': 100, 'icon': Icons.water_drop, 'color': Colors.green},
-];
 
 // ============================================================
 // GRACEWAY LIVE STUDIO (LANDING PAGE)
@@ -254,7 +249,7 @@ class _PinDialogState extends State<_PinDialog> {
 }
 
 // ============================================================
-// GRACEWAY LIVE PAGE (VIDEO + CHAT + GIFTS)
+// GRACEWAY LIVE PAGE (VIDEO + CHAT)
 // ============================================================
 
 class GracewayLivePage extends StatefulWidget {
@@ -267,7 +262,7 @@ class GracewayLivePage extends StatefulWidget {
 
 class _GracewayLivePageState extends State<GracewayLivePage> {
   lk.Room? _room;
-  lk.EventsListener<lk.RoomEvent>? _roomListener; // ✅ FIXED
+  lk.EventsListener<lk.RoomEvent>? _roomListener;
   bool _connecting = true;
   bool _connected = false;
   bool _micOn = true;
@@ -278,7 +273,6 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
   final TextEditingController _chatController = TextEditingController();
   final List<Map<String, String>> _chatMessages = [];
   final ScrollController _scrollController = ScrollController();
-  int _userCoins = 100;
 
   @override
   void initState() {
@@ -338,7 +332,6 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
     return data;
   }
 
-  // ✅ FIXED: Using EventsListener<RoomEvent>
   void _setupDataListener(lk.Room room) {
     _roomListener = room.createListener();
 
@@ -352,8 +345,6 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
             });
             _scrollToBottom();
           }
-        } else if (data['type'] == 'gift') {
-          if (mounted) say(context, '🎁 ${data['sender']} sent a ${data['gift']}!');
         }
       } catch (e) {
         debugPrint("Data parsing error: $e");
@@ -495,83 +486,11 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
     _chatController.clear();
   }
 
+  // ✅ FIXED: Gifts are now disabled until the server wallet is built
   Future<void> _sendGift(Map<String, dynamic> gift) async {
-    if (_userCoins < gift['cost']) {
-      say(context, 'Not enough coins! Follow our socials to earn more.');
-      return;
-    }
-
-    try {
-      final res = await http.post(Uri.parse(kScriptUrl), body: {
-        'type': 'wallet_action',
-        'action': 'deduct',
-        'email': 'viewer@graceway.com',
-        'amount': gift['cost'].toString(),
-      });
-
-      if (!mounted) return;
-
-      final result = jsonDecode(res.body);
-      if (result['status'] == 'success') {
-        setState(() => _userCoins = result['balance']);
-
-        final giftData = jsonEncode({
-          'type': 'gift',
-          'sender': 'A Viewer',
-          'gift': gift['name'],
-        });
-        await _room?.localParticipant?.publishData(utf8.encode(giftData), reliable: true);
-      } else {
-        if (mounted) say(context, 'Transaction failed: ${result['message']}');
-      }
-    } catch (e) {
-      if (mounted) say(context, 'Network error sending gift.');
-    }
-  }
-
-  void _showGiftMenu() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.grey.shade900,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (context) {
-        return Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text('Send a Gift', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                  Text('🪙 $_userCoins Coins', style: const TextStyle(color: kGold, fontWeight: FontWeight.bold)),
-                ],
-              ),
-              const SizedBox(height: 20),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: giftCatalog.map((gift) {
-                  return GestureDetector(
-                    onTap: () {
-                      Navigator.pop(context);
-                      _sendGift(gift);
-                    },
-                    child: Column(
-                      children: [
-                        Icon(gift['icon'], color: gift['color'], size: 40),
-                        const SizedBox(height: 8),
-                        Text(gift['name'], style: const TextStyle(color: Colors.white)),
-                        Text('${gift['cost']} Coins', style: const TextStyle(color: kGold, fontSize: 12)),
-                      ],
-                    ),
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 20),
-            ],
-          ),
-        );
-      },
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Gifts are coming soon.')),
     );
   }
 
@@ -580,7 +499,7 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
     _pin = '';
     _chatController.dispose();
     _scrollController.dispose();
-    _roomListener?.dispose(); // ✅ FIXED
+    _roomListener?.dispose();
 
     final room = _room;
     if (room != null) {
@@ -700,9 +619,12 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                               ),
                             ),
                             const SizedBox(width: 8),
+                            // ✅ FIXED: Gift button is now disabled
                             IconButton(
-                              icon: const Icon(Icons.card_giftcard, color: kGold, size: 28),
-                              onPressed: _showGiftMenu,
+                              icon: const Icon(Icons.card_giftcard, color: Colors.grey, size: 28),
+                              onPressed: () {
+                                _sendGift({}); // Shows the coming soon message
+                              },
                             ),
                             IconButton(
                               icon: const Icon(Icons.send, color: kBlue),
