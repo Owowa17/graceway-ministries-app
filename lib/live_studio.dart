@@ -21,10 +21,6 @@ class GracewayLiveConfig {
   static const String roomName = 'graceway-live';
 }
 
-// ============================================================
-// GRACEWAY SOCIAL LINKS
-// ============================================================
-
 class GracewaySocialLinks {
   static const String facebook = 'https://www.facebook.com/share/19MvaaSmAU/';
   static const String instagram = 'https://www.instagram.com/gracewayapp';
@@ -73,8 +69,10 @@ class GracewayLiveStudioPage extends StatelessWidget {
     }
     try {
       final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      if (!context.mounted) return; // ✅ Added context check
       if (!ok) _snack(context, 'Could not open the link.');
     } catch (_) {
+      if (!context.mounted) return; // ✅ Added context check
       _snack(context, 'Could not open the link.');
     }
   }
@@ -82,8 +80,10 @@ class GracewayLiveStudioPage extends StatelessWidget {
   Future<void> _copyLink(BuildContext context, String url) async {
     try {
       await Clipboard.setData(ClipboardData(text: url));
+      if (!context.mounted) return; // ✅ Added context check
       _snack(context, 'Link copied');
     } catch (_) {
+      if (!context.mounted) return; // ✅ Added context check
       _snack(context, 'Unable to copy link.');
     }
   }
@@ -267,6 +267,7 @@ class GracewayLivePage extends StatefulWidget {
 
 class _GracewayLivePageState extends State<GracewayLivePage> {
   lk.Room? _room;
+  lk.RoomListener? _roomListener; // ✅ FIXED: Added RoomListener
   bool _connecting = true;
   bool _connected = false;
   bool _micOn = true;
@@ -278,7 +279,7 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
   final TextEditingController _chatController = TextEditingController();
   final List<Map<String, String>> _chatMessages = [];
   final ScrollController _scrollController = ScrollController();
-  int _userCoins = 100; // Default, fetched from backend later
+  int _userCoins = 100; 
 
   @override
   void initState() {
@@ -338,20 +339,25 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
     return data;
   }
 
+  // ✅ FIXED: Using RoomListener instead of Room.on()
   void _setupDataListener(lk.Room room) {
-    room.on<lk.DataReceivedEvent>((event) {
+    _roomListener = room.createListener();
+    
+    _roomListener!.on<lk.DataReceivedEvent>((event) {
       try {
         final data = jsonDecode(utf8.decode(event.data));
         if (data['type'] == 'chat') {
-          setState(() {
-            _chatMessages.add({'sender': data['sender'], 'message': data['message']});
-          });
-          _scrollToBottom();
+          if (mounted) {
+            setState(() {
+              _chatMessages.add({'sender': data['sender'], 'message': data['message']});
+            });
+            _scrollToBottom();
+          }
         } else if (data['type'] == 'gift') {
-          say(context, '🎁 ${data['sender']} sent a ${data['gift']}!');
+          if (mounted) say(context, '🎁 ${data['sender']} sent a ${data['gift']}!');
         }
       } catch (e) {
-        print("Data error: $e");
+        debugPrint("Data parsing error: $e"); // ✅ FIXED: Replaced print with debugPrint
       }
     });
   }
@@ -467,10 +473,6 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
     if (mounted) Navigator.of(context).pop();
   }
 
-  // ==========================================
-  // CHAT & GIFT LOGIC
-  // ==========================================
-
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollController.hasClients) {
@@ -500,20 +502,20 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
       return;
     }
 
-    // 1. Deduct from Wallet via Apps Script
     try {
       final res = await http.post(Uri.parse(kScriptUrl), body: {
         'type': 'wallet_action',
         'action': 'deduct',
-        'email': 'viewer@graceway.com', // Note: Replace with real user email in production
+        'email': 'viewer@graceway.com', 
         'amount': gift['cost'].toString(),
       });
+
+      if (!mounted) return; // ✅ Added context check
 
       final result = jsonDecode(res.body);
       if (result['status'] == 'success') {
         setState(() => _userCoins = result['balance']);
         
-        // 2. Broadcast Gift to everyone in the room
         final giftData = jsonEncode({
           'type': 'gift',
           'sender': 'A Viewer',
@@ -521,10 +523,10 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
         });
         await _room?.localParticipant?.publishData(utf8.encode(giftData), reliable: true);
       } else {
-        say(context, 'Transaction failed: ${result['message']}');
+        if (mounted) say(context, 'Transaction failed: ${result['message']}'); // ✅ Added context check
       }
     } catch (e) {
-      say(context, 'Network error sending gift.');
+      if (mounted) say(context, 'Network error sending gift.'); // ✅ Added context check
     }
   }
 
@@ -579,6 +581,8 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
     _pin = '';
     _chatController.dispose();
     _scrollController.dispose();
+    _roomListener?.dispose(); // ✅ FIXED: Dispose RoomListener
+    
     final room = _room;
     if (room != null) {
       room.removeListener(_onRoomChanged);
@@ -587,16 +591,12 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
     super.dispose();
   }
 
-  // ==========================================
-  // UI BUILD
-  // ==========================================
-
   @override
   Widget build(BuildContext context) {
     final track = _videoTrack();
 
     return Scaffold(
-      backgroundColor: Colors.black, // Dark theme for the live room
+      backgroundColor: Colors.black, 
       appBar: AppBar(
         title: Text(widget.broadcaster ? 'Go Live' : 'Watch Live'),
         backgroundColor: kBlue,
@@ -635,7 +635,6 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                 color: Colors.black,
                 child: Column(
                   children: [
-                    // Status Bar
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                       child: Row(
@@ -661,8 +660,6 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                         ],
                       ),
                     ),
-
-                    // Chat Messages
                     Expanded(
                       child: _connected 
                           ? ListView.builder(
@@ -686,8 +683,6 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                             )
                           : const Center(child: Text('Connect to view chat', style: TextStyle(color: Colors.white54))),
                     ),
-
-                    // Input Area
                     if (_connected)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
@@ -720,8 +715,6 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                           ],
                         ),
                       ),
-
-                    // Broadcaster / Leave Controls
                     Padding(
                       padding: const EdgeInsets.only(bottom: 16, left: 16, right: 16),
                       child: Row(
