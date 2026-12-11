@@ -6,7 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 
 import 'helpers.dart';
-import 'live_studio.dart';
+import 'live_studio.dart'; // ✅ Imported to handle LiveKit navigation
 
 // ============================================================
 // GRACEWAY RADIO CONFIGURATION
@@ -40,6 +40,10 @@ class _LivePageState extends State<LivePage> {
   bool _syncing = false;
   bool _idle = false;
   bool _isOfflineMode = false;
+  
+  // ✅ Changed to false. It will automatically become true if the API detects a live stream.
+  bool _isLiveNow = false; 
+
   DateTime _lastSync = DateTime.fromMillisecondsSinceEpoch(0);
 
   String? _errorMessage;
@@ -83,7 +87,6 @@ class _LivePageState extends State<LivePage> {
     _syncing = true;
     _syncTimer?.cancel();
 
-    // No spinner during background retries while offline
     if (mounted && !_isOfflineMode) {
       setState(() {
         _loading = true;
@@ -97,6 +100,17 @@ class _LivePageState extends State<LivePage> {
         await Future.delayed(const Duration(seconds: 3) - since);
       }
       _lastSync = DateTime.now();
+
+      // ✅ NEW: Check if a live broadcast is active
+      try {
+        final liveRes = await http.get(Uri.parse('${GracewayRadioConfig.apiUrl}/live_status')).timeout(const Duration(seconds: 5));
+        if (liveRes.statusCode == 200) {
+          final liveData = jsonDecode(liveRes.body);
+          if (mounted) setState(() => _isLiveNow = liveData['isLive'] == true);
+        }
+      } catch (_) {
+        if (mounted) setState(() => _isLiveNow = false);
+      }
 
       final watch = Stopwatch()..start();
 
@@ -136,7 +150,6 @@ class _LivePageState extends State<LivePage> {
       final url = data['url'] as String;
       final offset = (data['offsetSeconds'] as num).toInt();
 
-      // Back online: stop looping the offline file
       await _player.setLoopMode(LoopMode.off);
       await _player.setUrl(url);
       await _player.seek(Duration(seconds: offset) + watch.elapsed);
@@ -175,7 +188,6 @@ class _LivePageState extends State<LivePage> {
       }
       _isOfflineMode = true;
 
-      // Only play if the listener already pressed play
       if (_wantPlaying) {
         unawaited(_player.play().catchError((_) {}));
       }
@@ -190,7 +202,6 @@ class _LivePageState extends State<LivePage> {
         _nextText = 'Waiting for internet to reconnect...';
       });
 
-      // Keep trying to get back to the live schedule
       _scheduleSync(const Duration(seconds: 30), autoPlay: _wantPlaying);
     } catch (_) {
       _wantPlaying = false;
@@ -244,6 +255,87 @@ class _LivePageState extends State<LivePage> {
           padding: const EdgeInsets.all(20),
           children: [
             const SizedBox(height: 12),
+
+            // ✅ LIVE NOW BANNER
+            if (_isLiveNow) ...[
+              GestureDetector(
+                onTap: () async {
+                  // 1. Pause the radio
+                  _wantPlaying = false;
+                  await _player.pause();
+                  if (mounted) setState(() {});
+
+                  // 2. Navigate to LiveKit as a viewer
+                  if (!mounted) return;
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const GracewayLivePage(broadcaster: false),
+                    ),
+                  ).then((_) {
+                    // 3. When they leave the live stream, resume radio if they want
+                    if (!_wantPlaying) {
+                      _toggle(); 
+                    }
+                  });
+                },
+                child: Container(
+                  margin: const EdgeInsets.only(bottom: 20),
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [Colors.red.shade700, Colors.red.shade900],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                    borderRadius: BorderRadius.circular(16),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.red.withValues(alpha: 0.4),
+                        blurRadius: 12,
+                        offset: const Offset(0, 6),
+                      )
+                    ],
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.2),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(Icons.sensors, color: Colors.white, size: 28),
+                      ),
+                      const SizedBox(width: 16),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(Icons.circle, color: Colors.white, size: 10),
+                                SizedBox(width: 6),
+                                Text(
+                                  'PASTOR IS LIVE NOW',
+                                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12, letterSpacing: 1),
+                                ),
+                              ],
+                            ),
+                            SizedBox(height: 4),
+                            Text(
+                              'Tap to watch, listen & chat',
+                              style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(Icons.play_circle_fill, color: Colors.white, size: 36),
+                    ],
+                  ),
+                ),
+              ),
+            ],
 
             // RADIO PLAYER CARD
             Container(
@@ -458,7 +550,7 @@ class _LivePageState extends State<LivePage> {
 
             const SizedBox(height: 24),
 
-            // GRACEWAY LIVE STUDIO ENTRY
+            // ✅ GRACEWAY LIVE STUDIO ENTRY (Completed code)
             Container(
               padding: const EdgeInsets.all(18),
               decoration: BoxDecoration(
