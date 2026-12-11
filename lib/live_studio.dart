@@ -475,18 +475,37 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
     });
   }
 
+  // ✅ FIXED: Self-messages now appear instantly
   Future<void> _sendMessage() async {
     if (_chatController.text.trim().isEmpty) return;
+    
+    final messageText = _chatController.text.trim();
+    final senderName = widget.broadcaster ? 'Pastor' : 'Viewer';
+
+    // 1. Add to your own screen immediately
+    if (mounted) {
+      setState(() {
+        _chatMessages.add({'sender': senderName, 'message': messageText});
+      });
+      _scrollToBottom();
+    }
+    _chatController.clear();
+
+    // 2. Broadcast to everyone else
     final data = jsonEncode({
       'type': 'chat',
-      'sender': widget.broadcaster ? 'Pastor' : 'Viewer',
-      'message': _chatController.text.trim(),
+      'sender': senderName,
+      'message': messageText,
     });
-    await _room?.localParticipant?.publishData(utf8.encode(data), reliable: true);
-    _chatController.clear();
+    
+    try {
+      await _room?.localParticipant?.publishData(utf8.encode(data), reliable: true);
+    } catch (e) {
+      debugPrint("Failed to send message: $e");
+    }
   }
 
-  // ✅ FIXED: Gifts are now disabled until the server wallet is built
+  // ✅ Gifts disabled until wallet is built
   Future<void> _sendGift(Map<String, dynamic> gift) async {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -523,6 +542,7 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
       body: SafeArea(
         child: Column(
           children: [
+            // 1. VIDEO STREAM
             Expanded(
               flex: 3,
               child: Container(
@@ -544,12 +564,15 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                       ),
               ),
             ),
+            
+            // 2. CHAT & CONTROLS
             Expanded(
               flex: 2,
               child: Container(
                 color: Colors.black,
                 child: Column(
                   children: [
+                    // Status Bar
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                       child: Row(
@@ -575,6 +598,8 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                         ],
                       ),
                     ),
+
+                    // Chat Messages List
                     Expanded(
                       child: _connected
                           ? ListView.builder(
@@ -588,8 +613,14 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                                   child: RichText(
                                     text: TextSpan(
                                       children: [
-                                        TextSpan(text: '${msg['sender']}: ', style: const TextStyle(color: kGold, fontWeight: FontWeight.bold)),
-                                        TextSpan(text: msg['message'], style: const TextStyle(color: Colors.white)),
+                                        TextSpan(
+                                          text: '${msg['sender']}: ', 
+                                          style: const TextStyle(color: kGold, fontWeight: FontWeight.bold)
+                                        ),
+                                        TextSpan(
+                                          text: msg['message'], 
+                                          style: const TextStyle(color: Colors.white)
+                                        ),
                                       ],
                                     ),
                                   ),
@@ -598,6 +629,8 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                             )
                           : const Center(child: Text('Connect to view chat', style: TextStyle(color: Colors.white54))),
                     ),
+
+                    // Chat Input
                     if (_connected)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
@@ -619,12 +652,9 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                               ),
                             ),
                             const SizedBox(width: 8),
-                            // ✅ FIXED: Gift button is now disabled
                             IconButton(
                               icon: const Icon(Icons.card_giftcard, color: Colors.grey, size: 28),
-                              onPressed: () {
-                                _sendGift({}); // Shows the coming soon message
-                              },
+                              onPressed: () => _sendGift({}),
                             ),
                             IconButton(
                               icon: const Icon(Icons.send, color: kBlue),
@@ -633,6 +663,8 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                           ],
                         ),
                       ),
+
+                    // Broadcaster / Leave Controls
                     Padding(
                       padding: const EdgeInsets.only(bottom: 16, left: 16, right: 16),
                       child: Row(
