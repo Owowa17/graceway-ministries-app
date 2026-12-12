@@ -40,26 +40,36 @@ jobs:
       - name: Generate missing platform folders
         run: flutter create . --platforms=android
 
-      # ✅ NEW STEP: Redirect Gradle to use Google's Maven Central mirror
-      - name: Configure Google Maven Mirror
+      # ✅ FIXED: Inject required repositories directly into settings.gradle.kts
+      - name: Fix Gradle repositories
         run: |
-          mkdir -p ~/.gradle/init.d
-          cat <<EOF > ~/.gradle/init.d/google-maven-mirror.gradle.kts
-          val mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
-          fun RepositoryHandler.useMirror() {
-              val central = filterIsInstance<MavenArtifactRepository>().filter { it.url.host == "repo.maven.apache.org" || it.url.host == "repo1.maven.org" }
-              if (none { it is MavenArtifactRepository && it.url.toString() == mirror }) maven(mirror) { name = "GoogleMavenCentralMirror" }
-              removeAll(central.toSet())
-          }
-          settingsEvaluated {
-              pluginManagement.repositories.useMirror()
-              dependencyResolutionManagement.repositories.useMirror()
-          }
-          allprojects {
-              buildscript.repositories.useMirror()
-              afterEvaluate { repositories.useMirror() }
-          }
-          EOF
+          python3 - <<'PY'
+          import re
+          path = "android/settings.gradle.kts"
+          with open(path, "r") as f:
+              content = f.read()
+
+          # Ensure gradlePluginPortal() is present in pluginManagement.repositories
+          if "gradlePluginPortal()" not in content:
+              content = re.sub(
+                  r'(pluginManagement\s*\{[^}]*repositories\s*\{)',
+                  r'\1\n        gradlePluginPortal()',
+                  content
+              )
+
+          # Also ensure it's in dependencyResolutionManagement if that block exists
+          if "dependencyResolutionManagement" in content and "gradlePluginPortal()" not in content:
+              content = re.sub(
+                  r'(dependencyResolutionManagement\s*\{[^}]*repositories\s*\{)',
+                  r'\1\n        gradlePluginPortal()',
+                  content
+              )
+
+          with open(path, "w") as f:
+              f.write(content)
+          PY
+          echo "--- Updated settings.gradle.kts ---"
+          cat android/settings.gradle.kts
 
       - name: Force NDK version in Gradle
         run: |
