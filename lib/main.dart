@@ -1,23 +1,15 @@
-import 'dart:async';
 import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 import 'helpers.dart';
 import 'community.dart';
-import 'health_tips.dart';
-import 'live.dart';
+import 'live.dart'; // ✅ The 24/7 Radio
+import 'ai_prayer.dart'; // ✅ The AI Prayer Companion
+// import 'health_tips.dart'; // Optional: Keep if you want it lower down on Home
 
-void main() {
-  WidgetsFlutterBinding.ensureInitialized();
-  runApp(const GracewayApp());
-}
-
-// =====================================================
-// GRACEWAY APPLICATION
-// =====================================================
+void main() => runApp(const GracewayApp());
 
 class GracewayApp extends StatelessWidget {
   const GracewayApp({super.key});
@@ -46,90 +38,54 @@ class GracewayApp extends StatelessWidget {
   }
 }
 
-// =====================================================
-// LOGO
-// =====================================================
-
 class LogoImage extends StatelessWidget {
   final double height;
   final String file;
-
-  const LogoImage({
-    super.key,
-    this.height = 120,
-    this.file = 'icon.png',
-  });
+  const LogoImage({super.key, this.height = 120, this.file = 'icon.png'});
 
   @override
   Widget build(BuildContext context) {
     return Image.asset(
       'assets/$file',
       height: height,
-      fit: BoxFit.contain,
-      errorBuilder: (_, __, ___) {
-        return Icon(
-          Icons.church,
-          size: height * 0.6,
-          color: kGold,
-        );
-      },
+      errorBuilder: (_, __, ___) =>
+          Icon(Icons.church, size: height * 0.6, color: kGold),
     );
   }
 }
 
-// =====================================================
-// SPLASH SCREEN
-// =====================================================
-
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
-
   @override
   State<SplashScreen> createState() => _SplashScreenState();
 }
 
 class _SplashScreenState extends State<SplashScreen> {
-  Timer? _timer;
-
   @override
   void initState() {
     super.initState();
-
-    _timer = Timer(const Duration(seconds: 2), () {
+    Future.delayed(const Duration(seconds: 2), () {
       if (!mounted) return;
-
       Navigator.of(context).pushReplacement(
-        MaterialPageRoute(
-          builder: (_) => const HomeShell(),
-        ),
+        MaterialPageRoute(builder: (_) => const HomeShell()),
       );
     });
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return const Scaffold(
       backgroundColor: Colors.white,
-      body: Center(
-        child: LogoImage(height: 220),
-      ),
+      body: Center(child: LogoImage(height: 220)),
     );
   }
 }
 
-// =====================================================
-// MAIN NAVIGATION
-// =====================================================
-
+// ==========================================
+// NEW ARCHITECTURE: 3 TABS + FAB
+// ==========================================
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
-
   @override
   State<HomeShell> createState() => _HomeShellState();
 }
@@ -137,19 +93,11 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
 
-  static const List<String> _titles = [
-    'Home',
-    'Sermons',
-    'Events',
-    'Give',
-    'Community',
-  ];
-
-  final List<Widget> _pages = [
-    const HomePage(),
-    const SermonsPage(),
-    const EventsPage(),
-    const GivePage(),
+  // ✅ Only 3 Powerful Pillars
+  static const _titles = ['Home', 'Graceway Radio', 'Community'];
+  final _pages = const [
+    HomePage(),
+    LivePage(),
     CommunityPage(),
   ];
 
@@ -158,55 +106,55 @@ class _HomeShellState extends State<HomeShell> {
     return Scaffold(
       appBar: AppBar(
         title: Text(_titles[_index]),
+        actions: [
+          // ✅ Give is moved to the AppBar to save nav space
+          IconButton(
+            icon: const Icon(Icons.volunteer_activism),
+            tooltip: 'Give',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (context) => const GivePage()),
+              );
+            },
+          ),
+        ],
       ),
-      body: IndexedStack(
-        index: _index,
-        children: _pages,
-      ),
+      body: _pages[_index],
+      
+      // ✅ The 1-Tap AI Prayer FAB
+      floatingActionButton: _index == 0
+          ? FloatingActionButton.extended(
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (context) => const AiPrayerPage()),
+                );
+              },
+              backgroundColor: kGold,
+              foregroundColor: kBlue,
+              icon: const Icon(Icons.mic),
+              label: const Text('Pray Now', style: TextStyle(fontWeight: FontWeight.bold)),
+            )
+          : null,
+          
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         indicatorColor: kGold.withValues(alpha: 0.35),
-        onDestinationSelected: (index) {
-          setState(() {
-            _index = index;
-          });
-        },
+        onDestinationSelected: (i) => setState(() => _index = i),
         destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home),
-            label: 'Home',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.play_circle_outline),
-            selectedIcon: Icon(Icons.play_circle),
-            label: 'Sermons',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.event_outlined),
-            selectedIcon: Icon(Icons.event),
-            label: 'Events',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.volunteer_activism_outlined),
-            selectedIcon: Icon(Icons.volunteer_activism),
-            label: 'Give',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.people_outline),
-            selectedIcon: Icon(Icons.people),
-            label: 'Community',
-          ),
+          NavigationDestination(icon: Icon(Icons.home_outlined), label: 'Home'),
+          NavigationDestination(icon: Icon(Icons.radio_outlined), label: 'Radio'),
+          NavigationDestination(icon: Icon(Icons.people_outline), label: 'Community'),
         ],
       ),
     );
   }
 }
 
-// =====================================================
-// HOME PAGE
-// =====================================================
-
+// ==========================================
+// HOME PAGE (The Habit)
+// ==========================================
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -219,7 +167,6 @@ class _HomePageState extends State<HomePage> {
   String _verse = '';
   String _message = 'Loading today\'s devotional...';
   String _prayer = '';
-
   bool _loading = true;
   bool _generatingVideo = false;
 
@@ -229,191 +176,75 @@ class _HomePageState extends State<HomePage> {
     _fetchDevotional();
   }
 
-  // ===================================================
-  // FETCH DAILY DEVOTIONAL
-  // ===================================================
-
   Future<void> _fetchDevotional() async {
-    if (!mounted) return;
-
-    setState(() {
-      _loading = true;
-    });
-
+    setState(() => _loading = true);
     try {
-      final response = await http
-          .get(
-            Uri.parse('$kScriptUrl?action=get_devotional'),
-          )
+      final res = await http.get(Uri.parse('$kScriptUrl?action=get_devotional'))
           .timeout(const Duration(seconds: 15));
-
-      if (!mounted) return;
-
-      if (response.statusCode != 200) {
-        setState(() {
-          _message = 'Unable to load devotional. Please try again.';
-        });
-        return;
+      
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['status'] == 'success') {
+          setState(() {
+            _title = data['title'] ?? 'Daily Grace';
+            _verse = data['verse'] ?? '';
+            _message = data['message'] ?? 'No message today.';
+            _prayer = data['prayer'] ?? '';
+          });
+        }
       }
-
-      final decoded = jsonDecode(response.body);
-
-      if (decoded is! Map || decoded['status'] != 'success') {
-        setState(() {
-          _message = 'No devotional is currently available.';
-        });
-        return;
-      }
-
-      setState(() {
-        _title = decoded['title']?.toString() ?? 'Daily Grace';
-        _verse = decoded['verse']?.toString() ?? '';
-        _message = decoded['message']?.toString() ?? 'No message today.';
-        _prayer = decoded['prayer']?.toString() ?? '';
-      });
-    } catch (error) {
-      if (!mounted) return;
-
-      setState(() {
-        _message =
-            'Could not load devotional. Please check your internet connection.';
-      });
+    } catch (e) {
+      setState(() => _message = 'Could not load devotional. Check your internet.');
     } finally {
-      if (mounted) {
-        setState(() {
-          _loading = false;
-        });
-      }
+      if (mounted) setState(() => _loading = false);
     }
   }
-
-  // ===================================================
-  // GENERATE DAILY GRACE SHORT
-  // ===================================================
 
   Future<void> _generateShort() async {
-    if (!mounted || _generatingVideo) return;
-
-    setState(() {
-      _generatingVideo = true;
-    });
-
+    setState(() => _generatingVideo = true);
+    final videoText = '$_verse\n\n$_message\n\nPrayer: $_prayer';
     final client = http.Client();
 
-    final videoText = '$_verse\n\n$_message\n\nPrayer: $_prayer';
-
-    void showResult(String message) {
-      if (!mounted) return;
-      say(context, message);
-    }
-
     try {
-      final request = http.Request(
-        'POST',
-        Uri.parse(kScriptUrl),
-      )
-        ..followRedirects = false
-        ..bodyFields = {
-          'type': 'generate_video',
-          'title': _title,
-          'text': videoText,
-        };
+      final request = http.Request('POST', Uri.parse(kScriptUrl));
+      request.followRedirects = false; 
+      request.bodyFields = {
+        'type': 'generate_video',
+        'title': _title,
+        'text': videoText,
+      };
 
-      final streamedResponse = await client
-          .send(request)
-          .timeout(const Duration(seconds: 20));
+      final streamedResponse = await client.send(request).timeout(const Duration(seconds: 20));
 
-      http.Response response;
-
-      if (streamedResponse.statusCode >= 300 &&
-          streamedResponse.statusCode < 400) {
+      if (streamedResponse.statusCode == 302) {
         final redirectUrl = streamedResponse.headers['location'];
-
-        if (redirectUrl == null) {
-          showResult('Server redirect did not provide a destination.');
-          return;
+        if (redirectUrl != null) {
+          final finalResponse = await http.get(Uri.parse(redirectUrl));
+          if (finalResponse.statusCode == 200) {
+            final data = jsonDecode(finalResponse.body);
+            if (data['status'] == 'success') {
+              say(context, '✅ Video queued! The bot will process it shortly.');
+            } else {
+              say(context, '❌ Server error: ${data['message']}');
+            }
+          }
         }
-
-        final uri = Uri.parse(redirectUrl);
-
-        if (uri.scheme != 'https' && uri.scheme != 'http') {
-          showResult('Invalid server redirect destination.');
-          return;
-        }
-
-        response = await client.get(uri).timeout(const Duration(seconds: 20));
-      } else {
-        response = await http.Response.fromStream(streamedResponse);
-      }
-
-      if (!mounted) return;
-
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body);
-
-        if (decoded is Map && decoded['status'] == 'success') {
-          showResult('Video queued! The bot will process it shortly.');
+      } else if (streamedResponse.statusCode == 200) {
+        final response = await http.Response.fromStream(streamedResponse);
+        final data = jsonDecode(response.body);
+        if (data['status'] == 'success') {
+          say(context, '✅ Video queued! The bot will process it shortly.');
         } else {
-          final serverMessage = decoded is Map
-              ? decoded['message']?.toString() ?? 'Unknown error'
-              : 'Invalid server response';
-
-          showResult('Server error: $serverMessage');
+          say(context, '❌ Server error: ${data['message']}');
         }
-      } else {
-        showResult('Video request failed: HTTP ${response.statusCode}');
       }
-    } on TimeoutException {
-      showResult('Request timed out. Please try again.');
-    } catch (error) {
-      showResult('Network error: $error');
+    } catch (e) {
+      say(context, '❌ Network error: $e');
     } finally {
       client.close();
-
-      if (mounted) {
-        setState(() {
-          _generatingVideo = false;
-        });
-      }
+      if (mounted) setState(() => _generatingVideo = false);
     }
   }
-
-  // ===================================================
-  // SHARE DEVOTIONAL TEXT
-  // ===================================================
-
-  Future<void> _shareDevotional() async {
-    final textToShare =
-        '$_title\n\n$_verse\n\n$_message\n\nPrayer: $_prayer';
-
-    try {
-      await Clipboard.setData(ClipboardData(text: textToShare));
-
-      if (!mounted) return;
-
-      say(context, 'Devotional text copied to clipboard!');
-    } catch (error) {
-      if (!mounted) return;
-
-      say(context, 'Unable to copy devotional text.');
-    }
-  }
-
-  // ===================================================
-  // OPEN GRACEWAY RADIO
-  // ===================================================
-
-  void _openRadio() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => const LivePage(),
-      ),
-    );
-  }
-
-  // ===================================================
-  // HOME PAGE UI
-  // ===================================================
 
   @override
   Widget build(BuildContext context) {
@@ -425,49 +256,80 @@ class _HomePageState extends State<HomePage> {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(16),
           children: [
-            const Center(
-              child: LogoImage(height: 100),
+            // ✅ NEW: Daily Journey / Streak Tracker
+            Container(
+              padding: const EdgeInsets.all(16),
+              margin: const EdgeInsets.only(bottom: 20),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [Colors.orange.shade700, Colors.orange.shade900],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+                borderRadius: BorderRadius.circular(16),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.orange.withValues(alpha: 0.3),
+                    blurRadius: 10,
+                    offset: const Offset(0, 5),
+                  )
+                ],
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.local_fire_department, color: Colors.white, size: 40),
+                  const SizedBox(width: 16),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('4 Day Streak!', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                        Text('Keep going to reach your 7-day milestone.', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                      ],
+                    ),
+                  ),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: Colors.orange.shade900,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                    ),
+                    onPressed: () {
+                      say(context, 'Reading plan coming soon!');
+                    },
+                    child: const Text('View Plan'),
+                  )
+                ],
+              ),
             ),
 
+            // Header (Logo + Pastor)
+            const Center(child: LogoImage(height: 80)), 
             const SizedBox(height: 16),
-
             Center(
               child: CircleAvatar(
-                radius: 50,
+                radius: 40,
                 backgroundColor: kGold.withValues(alpha: 0.2),
                 backgroundImage: const AssetImage('assets/pastor.png'),
               ),
             ),
-
             const SizedBox(height: 12),
-
             const Center(
               child: Text(
                 'Michael Owowa',
-                style: TextStyle(
-                  color: kBlue,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
+                style: TextStyle(color: kBlue, fontSize: 18, fontWeight: FontWeight.bold),
               ),
             ),
-
             const Center(
               child: Text(
                 'Healing for the broken. Grace for the journey.',
                 textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Colors.black54,
-                  fontStyle: FontStyle.italic,
-                  fontSize: 14,
-                ),
+                style: TextStyle(color: Colors.black54, fontStyle: FontStyle.italic, fontSize: 14),
               ),
             ),
-
             const SizedBox(height: 24),
 
-            // DAILY GRACE CARD
-
+            // Dynamic Daily Devotional
             SectionCard(
               title: _title,
               child: Column(
@@ -484,93 +346,52 @@ class _HomePageState extends State<HomePage> {
                     ),
                     const SizedBox(height: 8),
                   ],
-
                   if (_loading)
-                    const Center(
-                      child: Padding(
-                        padding: EdgeInsets.all(16),
-                        child: CircularProgressIndicator(color: kGold),
-                      ),
-                    )
+                    const Center(child: Padding(
+                      padding: EdgeInsets.all(16.0),
+                      child: CircularProgressIndicator(color: kGold),
+                    ))
                   else ...[
                     Text(
                       _message,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        height: 1.5,
-                      ),
+                      style: const TextStyle(fontSize: 15, height: 1.5),
                     ),
-
                     if (_prayer.isNotEmpty) ...[
                       const SizedBox(height: 16),
-
                       const Text(
                         'Prayer',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: kBlue,
-                          fontSize: 15,
-                        ),
+                        style: TextStyle(fontWeight: FontWeight.bold, color: kBlue, fontSize: 15),
                       ),
-
                       const SizedBox(height: 4),
-
                       Text(
                         _prayer,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          height: 1.5,
-                          fontStyle: FontStyle.italic,
-                        ),
+                        style: const TextStyle(fontSize: 15, height: 1.5, fontStyle: FontStyle.italic),
                       ),
                     ],
-
                     const Divider(height: 32),
-
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
-                        Flexible(
-                          child: TextButton.icon(
-                            onPressed:
-                                _generatingVideo ? null : _generateShort,
-                            icon: _generatingVideo
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: kBlue,
-                                    ),
-                                  )
-                                : const Icon(
-                                    Icons.videocam_outlined,
-                                    color: kBlue,
-                                  ),
-                            label: Text(
-                              _generatingVideo ? 'Queueing...' : 'Create Short',
-                              style: const TextStyle(
-                                color: kBlue,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
+                        TextButton.icon(
+                          onPressed: _generatingVideo ? null : _generateShort,
+                          icon: _generatingVideo 
+                              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: kBlue))
+                              : const Icon(Icons.videocam_outlined, color: kBlue),
+                          label: Text(
+                            _generatingVideo ? 'Queueing...' : 'Create Short',
+                            style: const TextStyle(color: kBlue, fontWeight: FontWeight.bold),
                           ),
                         ),
-
-                        Flexible(
-                          child: TextButton.icon(
-                            onPressed: _shareDevotional,
-                            icon: const Icon(
-                              Icons.share_outlined,
-                              color: kBlue,
-                            ),
-                            label: const Text(
-                              'Share Text',
-                              style: TextStyle(
-                                color: kBlue,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
+                        TextButton.icon(
+                          onPressed: () {
+                            final textToShare = '$_title\n\n$_verse\n\n$_message\n\nPrayer: $_prayer';
+                            Clipboard.setData(ClipboardData(text: textToShare));
+                            say(context, 'Devotional text copied to clipboard!');
+                          },
+                          icon: const Icon(Icons.share_outlined, color: kBlue),
+                          label: const Text(
+                            'Share Text',
+                            style: TextStyle(color: kBlue, fontWeight: FontWeight.bold),
                           ),
                         ),
                       ],
@@ -579,114 +400,7 @@ class _HomePageState extends State<HomePage> {
                 ],
               ),
             ),
-
-            const SizedBox(height: 16),
-
-            // =========================================
-            // GRACEWAY RADIO CARD
-            // =========================================
-
-            GestureDetector(
-              onTap: _openRadio,
-              child: Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [
-                      kBlue,
-                      Color(0xFF1E4A9C),
-                    ],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(16),
-                  boxShadow: [
-                    BoxShadow(
-                      color: kBlue.withValues(alpha: 0.3),
-                      blurRadius: 10,
-                      offset: const Offset(0, 5),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.2),
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        Icons.radio,
-                        color: kGold,
-                        size: 30,
-                      ),
-                    ),
-
-                    const SizedBox(width: 16),
-
-                    const Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(
-                                Icons.radio,
-                                color: kGold,
-                                size: 13,
-                              ),
-                              SizedBox(width: 6),
-                              Text(
-                                'GRACEWAY RADIO',
-                                style: TextStyle(
-                                  color: Colors.white70,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 11,
-                                ),
-                              ),
-                            ],
-                          ),
-
-                          SizedBox(height: 4),
-
-                          Text(
-                            'Graceway Radio',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-
-                          Text(
-                            'Tap to listen to worship & prayer',
-                            style: TextStyle(
-                              color: Colors.white70,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    const Icon(
-                      Icons.play_circle_fill,
-                      color: kGold,
-                      size: 36,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 16),
-
-            // HEALTH TIPS
-
-            const HealthTipCard(),
-
-            const SizedBox(height: 24),
+            const SizedBox(height: 80), // Padding for the FAB
           ],
         ),
       ),
@@ -694,171 +408,55 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-// =====================================================
-// SERMONS PAGE
-// =====================================================
+// ==========================================
+// GIVE PAGE (Moved from Bottom Nav)
+// ==========================================
+class GivePage extends StatelessWidget {
+  const GivePage({super.key});
 
-class SermonsPage extends StatelessWidget {
-  const SermonsPage({super.key});
-
-  static const List<List<String>> _sermons = [
-    ['Grace That Restores', 'Sunday Service'],
-    ['Walking in Healing', 'Midweek Service'],
-  ];
+  static const accNumber = '6011920596';
 
   @override
   Widget build(BuildContext context) {
-    return ListView.separated(
-      padding: const EdgeInsets.all(16),
-      itemCount: _sermons.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 10),
-      itemBuilder: (context, index) {
-        return Card(
-          color: Colors.white,
-          elevation: 0,
-          child: ListTile(
-            leading: const CircleAvatar(
-              backgroundColor: kBlue,
-              child: Icon(
-                Icons.play_arrow,
-                color: Colors.white,
-              ),
-            ),
-            title: Text(
-              _sermons[index][0],
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-            subtitle: Text(_sermons[index][1]),
-            trailing: const Icon(
-              Icons.download_outlined,
-              color: kGold,
-            ),
-            onTap: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Audio and video playback coming soon'),
-                ),
-              );
-            },
+    return Scaffold(
+      backgroundColor: kBg,
+      appBar: AppBar(
+        title: const Text('Give with a Cheerful Heart'),
+        backgroundColor: kBlue,
+        foregroundColor: Colors.white,
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const SectionCard(
+            title: 'Support the Ministry',
+            child: Text('Your tithes and offerings support the work of the ministry.'),
           ),
-        );
-      },
-    );
-  }
-}
-
-// =====================================================
-// EVENTS PAGE
-// =====================================================
-
-class EventsPage extends StatelessWidget {
-  const EventsPage({super.key});
-
-  static const List<List<String>> _events = [
-    ['Midweek Prayer Meeting', 'Every Wednesday, 6:00 PM'],
-    ['Healing Night', 'Last Friday of the month, 7:00 PM'],
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        for (final event in _events)
           SectionCard(
-            title: event[0],
-            child: Row(
+            title: 'Bank transfer',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(
-                  Icons.schedule,
-                  size: 18,
-                  color: kGold,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(event[1]),
+                const Text('Bank: Fidelity Bank'), 
+                const Text('Approved Temporary Account For The Ministries: Micheal Owowa'),
+                const Text('Account Number: 6011920596',
+                    style: TextStyle(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Clipboard.setData(const ClipboardData(text: accNumber));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Account number copied')),
+                    );
+                  },
+                  icon: const Icon(Icons.copy, size: 18),
+                  label: const Text('Copy account number'),
                 ),
               ],
             ),
           ),
-      ],
-    );
-  }
-}
-
-// =====================================================
-// GIVE PAGE
-// =====================================================
-
-class GivePage extends StatelessWidget {
-  const GivePage({super.key});
-
-  static const String accNumber = '6011920596';
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        const SectionCard(
-          title: 'Give with a cheerful heart',
-          child: Text(
-            'Your tithes and offerings support the work of the ministry.',
-          ),
-        ),
-
-        SectionCard(
-          title: 'Bank transfer',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('Bank: Fidelity Bank'),
-
-              const Text(
-                'Approved Temporary Account For The Ministries: Micheal Owowa',
-              ),
-
-              const Text(
-                'Account Number: 6011920596',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-
-              const SizedBox(height: 10),
-
-              OutlinedButton.icon(
-                onPressed: () async {
-                  try {
-                    await Clipboard.setData(
-                      const ClipboardData(text: accNumber),
-                    );
-
-                    if (!context.mounted) return;
-
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Account number copied'),
-                      ),
-                    );
-                  } catch (error) {
-                    if (!context.mounted) return;
-
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Unable to copy account number'),
-                      ),
-                    );
-                  }
-                },
-                icon: const Icon(
-                  Icons.copy,
-                  size: 18,
-                ),
-                label: const Text('Copy account number'),
-              ),
-            ],
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
