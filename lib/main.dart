@@ -119,7 +119,6 @@ class _HomeShellState extends State<HomeShell> {
       ),
       body: _pages[_index],
       
-      // ✅ The 1-Tap AI Prayer FAB
       floatingActionButton: _index == 0
           ? FloatingActionButton.extended(
               onPressed: () {
@@ -167,37 +166,50 @@ class _HomePageState extends State<HomePage> {
   bool _loading = true;
   bool _generatingVideo = false;
   
-  // ✅ NEW: Streak Variable
   int _currentStreak = 0;
 
   @override
   void initState() {
     super.initState();
     _fetchDevotional();
-    _checkStreak(); // ✅ Fetch real streak on load
+    _checkStreak(); 
   }
 
-  // ✅ NEW: Fetch the streak from Apps Script
+  // ✅ FIXED: Handle Google Apps Script 302 Redirect for POST requests
   Future<void> _checkStreak() async {
+    final client = http.Client();
     try {
-      final res = await http.post(
-        Uri.parse(kScriptUrl),
-        body: {
-          'type': 'check_streak',
-          'email': 'viewer@graceway.com', // Replace with real user email in production
-        },
-      ).timeout(const Duration(seconds: 10));
+      final request = http.Request('POST', Uri.parse(kScriptUrl));
+      request.followRedirects = false; 
+      request.bodyFields = {
+        'type': 'check_streak',
+        'email': 'viewer@graceway.com', 
+      };
 
-      if (res.statusCode == 200) {
-        final data = jsonDecode(res.body);
-        if (data['status'] == 'success' && mounted) {
-          setState(() {
-            _currentStreak = data['streak'] ?? 0;
-          });
+      final streamedResponse = await client.send(request).timeout(const Duration(seconds: 10));
+
+      dynamic data;
+
+      if (streamedResponse.statusCode == 302) {
+        final redirectUrl = streamedResponse.headers['location'];
+        if (redirectUrl != null) {
+          final finalResponse = await http.get(Uri.parse(redirectUrl)).timeout(const Duration(seconds: 10));
+          data = jsonDecode(finalResponse.body);
         }
+      } else if (streamedResponse.statusCode == 200) {
+        final response = await http.Response.fromStream(streamedResponse);
+        data = jsonDecode(response.body);
+      }
+
+      if (data != null && data['status'] == 'success' && mounted) {
+        setState(() {
+          _currentStreak = data['streak'] ?? 0;
+        });
       }
     } catch (e) {
       debugPrint("Streak error: $e");
+    } finally {
+      client.close();
     }
   }
 
@@ -216,7 +228,11 @@ class _HomePageState extends State<HomePage> {
             _message = data['message'] ?? 'No message today.';
             _prayer = data['prayer'] ?? '';
           });
+        } else {
+           setState(() => _message = 'Server Error: ${data['message']}');
         }
+      } else {
+        setState(() => _message = 'HTTP Error: ${res.statusCode}');
       }
     } catch (e) {
       setState(() => _message = 'Could not load devotional. Check your internet.');
@@ -284,7 +300,7 @@ class _HomePageState extends State<HomePage> {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(16),
           children: [
-            // ✅ DYNAMIC STREAK TRACKER
+            // Dynamic Streak Tracker
             Container(
               padding: const EdgeInsets.all(16),
               margin: const EdgeInsets.only(bottom: 20),
@@ -339,7 +355,7 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
 
-            // Header (Logo + Pastor)
+            // Header
             const Center(child: LogoImage(height: 80)), 
             const SizedBox(height: 16),
             Center(
@@ -365,7 +381,7 @@ class _HomePageState extends State<HomePage> {
             ),
             const SizedBox(height: 24),
 
-            // Dynamic Daily Devotional
+            // Devotional
             SectionCard(
               title: _title,
               child: Column(
@@ -436,7 +452,7 @@ class _HomePageState extends State<HomePage> {
                 ],
               ),
             ),
-            const SizedBox(height: 80), // Padding for the FAB
+            const SizedBox(height: 80), 
           ],
         ),
       ),
@@ -445,7 +461,7 @@ class _HomePageState extends State<HomePage> {
 }
 
 // ==========================================
-// GIVE PAGE (Moved from Bottom Nav)
+// GIVE PAGE
 // ==========================================
 class GivePage extends StatelessWidget {
   const GivePage({super.key});
