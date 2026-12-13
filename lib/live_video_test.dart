@@ -19,13 +19,13 @@ class _LiveVideoTestPageState extends State<LiveVideoTestPage> {
   bool _connected = false;
   String _status = 'Connecting to LiveKit...';
 
-  // Replace with your real Worker URL (shown on the Worker's page in Cloudflare)
+  // ✅ FIXED: Your actual Worker URL
   static const String _workerUrl =
-      'https://graceway-live-api.YOUR-SUBDOMAIN.workers.dev';
+      'https://graceway-live.gracewayandhealingministries.workers.dev';
 
-  // Same value as GRACEWAY_TEST_SECRET in Cloudflare.
-  // Test only: anyone can extract this from the APK. Remove after testing.
-  static const String _testSecret = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJBUElRd3hzUlhFSFNZckMiLCJzdWIiOiJncmFjZXdheS1ob3N0IiwibmJmIjoxNzk2NDg1ODMxLCJleHAiOjE3OTY0OTMwMzEsInZpZGVvIjp7InJvb20iOiJncmFjZXdheS10ZXN0Iiwicm9vbUpvaW4iOnRydWUsImNhblB1Ymxpc2giOnRydWUsImNhblB1Ymxpc2hEYXRhIjp0cnVlLCJjYW5TdWJzY3JpYmUiOnRydWV9fQ.brKlHS3NKNZ8Z-Z5V7g22Trd2Yb3K2mD9lH6AZdmQLc';
+  // ✅ FIXED: The actual secret string (NOT a token)
+  // This must match the GRACEWAY_TEST_SECRET in Cloudflare exactly.
+  static const String _testSecret = 'AmazingJesusgoodeveryday1'; 
 
   @override
   void initState() {
@@ -93,8 +93,8 @@ class _LiveVideoTestPageState extends State<LiveVideoTestPage> {
   void dispose() {
     final room = _room;
     if (room != null) {
-      room.disconnect();
-      room.dispose();
+      unawaited(room.disconnect());
+      unawaited(room.dispose());
     }
     super.dispose();
   }
