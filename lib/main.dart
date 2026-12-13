@@ -5,9 +5,8 @@ import 'package:http/http.dart' as http;
 
 import 'helpers.dart';
 import 'community.dart';
-import 'live.dart'; // ✅ The 24/7 Radio
-import 'ai_prayer.dart'; // ✅ The AI Prayer Companion
-// import 'health_tips.dart'; // Optional: Keep if you want it lower down on Home
+import 'live.dart'; 
+import 'ai_prayer.dart'; 
 
 void main() => runApp(const GracewayApp());
 
@@ -93,7 +92,6 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
 
-  // ✅ Only 3 Powerful Pillars
   static const _titles = ['Home', 'Graceway Radio', 'Community'];
   final _pages = const [
     HomePage(),
@@ -107,7 +105,6 @@ class _HomeShellState extends State<HomeShell> {
       appBar: AppBar(
         title: Text(_titles[_index]),
         actions: [
-          // ✅ Give is moved to the AppBar to save nav space
           IconButton(
             icon: const Icon(Icons.volunteer_activism),
             tooltip: 'Give',
@@ -169,11 +166,39 @@ class _HomePageState extends State<HomePage> {
   String _prayer = '';
   bool _loading = true;
   bool _generatingVideo = false;
+  
+  // ✅ NEW: Streak Variable
+  int _currentStreak = 0;
 
   @override
   void initState() {
     super.initState();
     _fetchDevotional();
+    _checkStreak(); // ✅ Fetch real streak on load
+  }
+
+  // ✅ NEW: Fetch the streak from Apps Script
+  Future<void> _checkStreak() async {
+    try {
+      final res = await http.post(
+        Uri.parse(kScriptUrl),
+        body: {
+          'type': 'check_streak',
+          'email': 'viewer@graceway.com', // Replace with real user email in production
+        },
+      ).timeout(const Duration(seconds: 10));
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['status'] == 'success' && mounted) {
+          setState(() {
+            _currentStreak = data['streak'] ?? 0;
+          });
+        }
+      }
+    } catch (e) {
+      debugPrint("Streak error: $e");
+    }
   }
 
   Future<void> _fetchDevotional() async {
@@ -250,13 +275,16 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     return SafeArea(
       child: RefreshIndicator(
-        onRefresh: _fetchDevotional,
+        onRefresh: () async {
+          await _fetchDevotional();
+          await _checkStreak();
+        },
         color: kBlue,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(16),
           children: [
-            // ✅ NEW: Daily Journey / Streak Tracker
+            // ✅ DYNAMIC STREAK TRACKER
             Container(
               padding: const EdgeInsets.all(16),
               margin: const EdgeInsets.only(bottom: 20),
@@ -279,12 +307,20 @@ class _HomePageState extends State<HomePage> {
                 children: [
                   const Icon(Icons.local_fire_department, color: Colors.white, size: 40),
                   const SizedBox(width: 16),
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('4 Day Streak!', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                        Text('Keep going to reach your 7-day milestone.', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                        Text(
+                          '$_currentStreak Day Streak!',
+                          style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                        ),
+                        Text(
+                          _currentStreak >= 7 
+                              ? 'Amazing! You are building a strong habit.'
+                              : 'Keep going to reach your 7-day milestone.',
+                          style: const TextStyle(color: Colors.white70, fontSize: 13),
+                        ),
                       ],
                     ),
                   ),
