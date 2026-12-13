@@ -31,13 +31,40 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
       _isSevere = false;
     });
 
+    final client = http.Client();
     try {
-      final res = await http.post(Uri.parse(kScriptUrl), body: {
+      final request = http.Request('POST', Uri.parse(kScriptUrl));
+      
+      // ✅ FIXED: Stop automatic redirects so we can handle them manually
+      request.followRedirects = false; 
+      
+      request.bodyFields = {
         'type': 'generate_ai_prayer',
         'requestText': text,
-      }).timeout(const Duration(seconds: 30));
+      };
 
-      final data = jsonDecode(res.body);
+      // ✅ Increased timeout to 60 seconds because AI + TTS takes time
+      final streamedResponse = await client.send(request).timeout(const Duration(seconds: 60));
+
+      dynamic data;
+
+      // ✅ Handle the 302 Redirect (Google Apps Script standard)
+      if (streamedResponse.statusCode == 302) {
+        final redirectUrl = streamedResponse.headers['location'];
+        if (redirectUrl != null) {
+          final finalResponse = await http.get(Uri.parse(redirectUrl)).timeout(const Duration(seconds: 60));
+          data = jsonDecode(finalResponse.body);
+        } else {
+          throw Exception('Redirect URL missing from Google Apps Script.');
+        }
+      } 
+      // ✅ Handle direct 200 (if redirects are disabled by Google in the future)
+      else if (streamedResponse.statusCode == 200) {
+        final response = await http.Response.fromStream(streamedResponse);
+        data = jsonDecode(response.body);
+      } else {
+        throw Exception('Server returned HTTP ${streamedResponse.statusCode}');
+      }
 
       if (data['status'] == 'success') {
         setState(() {
@@ -51,8 +78,10 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
         setState(() => _error = data['message'] ?? 'Failed to generate prayer');
       }
     } catch (e) {
-      setState(() => _error = 'Network error. Please try again.');
+      // ✅ Show the EXACT error in the UI so we can debug if it fails again
+      setState(() => _error = 'Error: $e'); 
     } finally {
+      client.close();
       setState(() => _loading = false);
     }
   }
