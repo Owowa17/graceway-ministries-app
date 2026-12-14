@@ -5,47 +5,75 @@ on:
   push:
     branches:
       - main
+
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: graceway-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build Android APK
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
-      # 1. Checkout repository
+      # ==========================================
+      # 1. CHECKOUT PROJECT
+      # ==========================================
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Setup Java 17
+      # ==========================================
+      # 2. SETUP JAVA 17
+      # ==========================================
+
       - name: Setup Java 17
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
-      # 3. Setup Flutter
+      # ==========================================
+      # 3. SETUP FLUTTER
+      # ==========================================
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      # 4. Setup Android SDK
+      # ==========================================
+      # 4. SETUP ANDROID SDK
+      # ==========================================
+
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
 
-      # 5. Verify tools
+      # ==========================================
+      # 5. VERIFY DEVELOPMENT ENVIRONMENT
+      # ==========================================
+
       - name: Show development versions
         run: |
           flutter --version
           dart --version
           java -version
+          sdkmanager --version
 
-      # 6. Generate Android folder only if missing
+      # ==========================================
+      # 6. GENERATE ANDROID PLATFORM IF MISSING
+      # ==========================================
+
       - name: Generate missing Android platform
         run: |
           if [ ! -d android ]; then
@@ -53,16 +81,21 @@ jobs:
               --platforms=android \
               --project-name=graceway_ministries_app
           else
-            echo "Android platform already exists."
+            echo "Existing Android project preserved."
           fi
 
-      # 7. Install required Android NDK
+      # ==========================================
+      # 7. INSTALL ANDROID NDK
+      # ==========================================
+
       - name: Install Android NDK
         run: |
           sdkmanager --install "ndk;28.2.13676358"
-          sdkmanager --licenses
 
-      # 8. Configure NDK version
+      # ==========================================
+      # 8. CONFIGURE NDK VERSION
+      # ==========================================
+
       - name: Configure Android NDK
         run: |
           python3 - <<'PY'
@@ -76,6 +109,8 @@ jobs:
               Path("android/app/build.gradle.kts"),
           ]
 
+          found = False
+
           for path in files:
               if not path.exists():
                   continue
@@ -84,29 +119,42 @@ jobs:
 
               if path.suffix == ".kts":
                   pattern = r'(?m)^(\s*)ndkVersion\s*=.*$'
-                  replacement = (
-                      lambda m: m.group(1) +
-                      'ndkVersion = "' + version + '"'
+                  replacement = lambda m: (
+                      m.group(1) +
+                      f'ndkVersion = "{version}"'
                   )
               else:
                   pattern = r'(?m)^(\s*)ndkVersion\s*(?:=)?\s*.*$'
-                  replacement = (
-                      lambda m: m.group(1) +
-                      'ndkVersion "' + version + '"'
+                  replacement = lambda m: (
+                      m.group(1) +
+                      f'ndkVersion "{version}"'
                   )
 
               updated, count = re.subn(
-                  pattern, replacement, content
+                  pattern,
+                  replacement,
+                  content
               )
 
               if count:
-                  path.write_text(updated, encoding="utf-8")
-                  print(f"Updated {path}")
-              else:
-                  print(f"No ndkVersion entry found in {path}")
+                  path.write_text(
+                      updated,
+                      encoding="utf-8"
+                  )
+                  print(f"NDK configured: {path}")
+                  found = True
+
+          if not found:
+              print(
+                  "WARNING: No explicit ndkVersion entry found. "
+                  "Gradle will use its existing default."
+              )
           PY
 
-      # 9. Add Android permissions safely
+      # ==========================================
+      # 9. CONFIGURE ANDROID PERMISSIONS
+      # ==========================================
+
       - name: Configure Android permissions
         run: |
           python3 - <<'PY'
@@ -117,7 +165,9 @@ jobs:
           )
 
           if not path.exists():
-              raise SystemExit("AndroidManifest.xml not found")
+              raise SystemExit(
+                  "ERROR: AndroidManifest.xml not found"
+              )
 
           content = path.read_text(encoding="utf-8")
 
@@ -140,7 +190,9 @@ jobs:
                       f'    <uses-permission android:name="{permission}" />'
                   )
 
-          bluetooth = 'android:name="android.permission.BLUETOOTH"'
+          bluetooth = (
+              'android:name="android.permission.BLUETOOTH"'
+          )
 
           if bluetooth not in content:
               additions.append(
@@ -175,50 +227,78 @@ jobs:
 
           if additions:
               if "<application" not in content:
-                  raise SystemExit("Application tag not found")
+                  raise SystemExit(
+                      "ERROR: Application tag not found"
+                  )
 
               content = content.replace(
                   "<application",
-                  "\n".join(additions) + "\n    <application",
+                  "\n".join(additions) +
+                  "\n    <application",
                   1
               )
 
-              path.write_text(content, encoding="utf-8")
+              path.write_text(
+                  content,
+                  encoding="utf-8"
+              )
 
-          print("Android permissions configured successfully.")
-          print(path.read_text(encoding="utf-8"))
+          print("Android permissions configured.")
+          print(content)
           PY
 
-      # 10. Get Flutter dependencies
-      - name: Get dependencies
+      # ==========================================
+      # 10. GET FLUTTER DEPENDENCIES
+      # ==========================================
+
+      - name: Get Flutter dependencies
         run: flutter pub get
 
-      # 11. Generate app launcher icons
-      - name: Generate App Icons
+      # ==========================================
+      # 11. GENERATE APP ICONS
+      # ==========================================
+
+      - name: Generate Graceway App Icons
         run: dart run flutter_launcher_icons
 
-      # 12. Analyze Flutter code
-      - name: Analyze Flutter code
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      # ==========================================
+      # 12. CHECK FLUTTER CODE
+      # ==========================================
 
-      # 13. Build release APK
-      - name: Build release APK
+      - name: Analyze Flutter code
+        run: |
+          flutter analyze \
+            --no-fatal-infos \
+            --no-fatal-warnings
+
+      # ==========================================
+      # 13. BUILD RELEASE APK
+      # ==========================================
+
+      - name: Build Graceway Release APK
         run: flutter build apk --release
 
-      # 14. Verify APK
+      # ==========================================
+      # 14. VERIFY APK
+      # ==========================================
+
       - name: Verify APK
         run: |
           APK="build/app/outputs/flutter-apk/app-release.apk"
 
           if [ ! -f "$APK" ]; then
-            echo "APK build failed: file not found."
+            echo "ERROR: APK file was not generated."
             exit 1
           fi
 
+          echo "Graceway APK successfully generated:"
           ls -lh "$APK"
 
-      # 15. Upload APK
-      - name: Upload APK
+      # ==========================================
+      # 15. UPLOAD APK ARTIFACT
+      # ==========================================
+
+      - name: Upload Graceway Ministry APK
         uses: actions/upload-artifact@v4
         with:
           name: Graceway-Ministry-APK
