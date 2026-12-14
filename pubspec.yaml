@@ -16,6 +16,9 @@ dependencies:
   just_audio: ^0.9.36
   livekit_client: ^2.1.0
   permission_handler: ^11.3.1
+  # ✅ ADDED: Required for the unique Streak ID and local storage
+  shared_preferences: ^2.2.2
+  uuid: ^4.0.0
 
 dev_dependencies:
   flutter_test:
@@ -33,4 +36,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/
-    - assets/audio/offline_worship.mp3  # ✅ CORRECT NAME
+    - assets/audio/offline_worship.mp3 
