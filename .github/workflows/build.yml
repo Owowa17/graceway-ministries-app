@@ -1,3 +1,4 @@
+
 name: Build Graceway Ministry APK
 
 on:
@@ -15,77 +16,112 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Checkout repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. Setup Java 17
       - name: Setup Java 17
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
+      # 3. Setup Flutter
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      - name: Show Flutter version
-        run: flutter --version
+      # 4. Setup Android SDK
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
+      # 5. Verify tools
+      - name: Show development versions
+        run: |
+          flutter --version
+          dart --version
+          java -version
+
+      # 6. Generate Android folder only if missing
+      - name: Generate missing Android platform
+        run: |
+          if [ ! -d android ]; then
+            flutter create . \
+              --platforms=android \
+              --project-name=graceway_ministries_app
+          else
+            echo "Android platform already exists."
+          fi
+
+      # 7. Install required Android NDK
       - name: Install Android NDK
         run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "ndk;28.2.13676358"
+          sdkmanager --install "ndk;28.2.13676358"
+          sdkmanager --licenses
 
-      - name: Generate missing platform folders
-        run: flutter create . --platforms=android
-
-      # ✅ FIXED: Inject required repositories directly into settings.gradle.kts
-      - name: Fix Gradle repositories
+      # 8. Configure NDK version
+      - name: Configure Android NDK
         run: |
           python3 - <<'PY'
           import re
-          path = "android/settings.gradle.kts"
-          with open(path, "r") as f:
-              content = f.read()
+          from pathlib import Path
 
-          # Ensure gradlePluginPortal() is present in pluginManagement.repositories
-          if "gradlePluginPortal()" not in content:
-              content = re.sub(
-                  r'(pluginManagement\s*\{[^}]*repositories\s*\{)',
-                  r'\1\n        gradlePluginPortal()',
-                  content
+          version = "28.2.13676358"
+
+          files = [
+              Path("android/app/build.gradle"),
+              Path("android/app/build.gradle.kts"),
+          ]
+
+          for path in files:
+              if not path.exists():
+                  continue
+
+              content = path.read_text(encoding="utf-8")
+
+              if path.suffix == ".kts":
+                  pattern = r'(?m)^(\s*)ndkVersion\s*=.*$'
+                  replacement = (
+                      lambda m: m.group(1) +
+                      'ndkVersion = "' + version + '"'
+                  )
+              else:
+                  pattern = r'(?m)^(\s*)ndkVersion\s*(?:=)?\s*.*$'
+                  replacement = (
+                      lambda m: m.group(1) +
+                      'ndkVersion "' + version + '"'
+                  )
+
+              updated, count = re.subn(
+                  pattern, replacement, content
               )
 
-          # Also ensure it's in dependencyResolutionManagement if that block exists
-          if "dependencyResolutionManagement" in content and "gradlePluginPortal()" not in content:
-              content = re.sub(
-                  r'(dependencyResolutionManagement\s*\{[^}]*repositories\s*\{)',
-                  r'\1\n        gradlePluginPortal()',
-                  content
-              )
-
-          with open(path, "w") as f:
-              f.write(content)
+              if count:
+                  path.write_text(updated, encoding="utf-8")
+                  print(f"Updated {path}")
+              else:
+                  print(f"No ndkVersion entry found in {path}")
           PY
-          echo "--- Updated settings.gradle.kts ---"
-          cat android/settings.gradle.kts
 
-      - name: Force NDK version in Gradle
-        run: |
-          if [ -f android/app/build.gradle ]; then
-            sed -i 's/ndkVersion .*/ndkVersion "28.2.13676358"/' android/app/build.gradle
-          elif [ -f android/app/build.gradle.kts ]; then
-            sed -i 's/ndkVersion = .*/ndkVersion = "28.2.13676358"/' android/app/build.gradle.kts
-          fi
-
-      - name: Add Android permissions and link queries
+      # 9. Add Android permissions safely
+      - name: Configure Android permissions
         run: |
           python3 - <<'PY'
-          p = "android/app/src/main/AndroidManifest.xml"
-          s = open(p, encoding="utf-8").read()
+          from pathlib import Path
 
-          names = [
+          path = Path(
+              "android/app/src/main/AndroidManifest.xml"
+          )
+
+          if not path.exists():
+              raise SystemExit("AndroidManifest.xml not found")
+
+          content = path.read_text(encoding="utf-8")
+
+          permissions = [
               "android.permission.INTERNET",
               "android.permission.ACCESS_NETWORK_STATE",
               "android.permission.CAMERA",
@@ -94,38 +130,94 @@ jobs:
               "android.permission.BLUETOOTH_CONNECT",
           ]
 
-          block = ""
-          for n in names:
-              if n + '"' not in s:
-                  block += '    <uses-permission android:name="%s" />\n' % n
+          additions = []
 
-          if 'android.permission.BLUETOOTH"' not in s:
-              block += '    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />\n'
+          for permission in permissions:
+              marker = f'android:name="{permission}"'
 
-          for f in ["android.hardware.camera", "android.hardware.camera.autofocus"]:
-              if f + '"' not in s:
-                  block += '    <uses-feature android:name="%s" android:required="false" />\n' % f
+              if marker not in content:
+                  additions.append(
+                      f'    <uses-permission android:name="{permission}" />'
+                  )
 
-          if "<queries>" not in s:
-              block += '    <queries>\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <data android:scheme="https" />\n        </intent>\n    </queries>\n'
+          bluetooth = 'android:name="android.permission.BLUETOOTH"'
 
-          s = s.replace("<application", block + "    <application", 1)
-          open(p, "w", encoding="utf-8").write(s)
+          if bluetooth not in content:
+              additions.append(
+                  '    <uses-permission '
+                  'android:name="android.permission.BLUETOOTH" '
+                  'android:maxSdkVersion="30" />'
+              )
+
+          features = [
+              "android.hardware.camera",
+              "android.hardware.camera.autofocus",
+          ]
+
+          for feature in features:
+              marker = f'android:name="{feature}"'
+
+              if marker not in content:
+                  additions.append(
+                      f'    <uses-feature android:name="{feature}" '
+                      'android:required="false" />'
+                  )
+
+          if "<queries>" not in content:
+              additions.append(
+                  '    <queries>\n'
+                  '        <intent>\n'
+                  '            <action android:name="android.intent.action.VIEW" />\n'
+                  '            <data android:scheme="https" />\n'
+                  '        </intent>\n'
+                  '    </queries>'
+              )
+
+          if additions:
+              if "<application" not in content:
+                  raise SystemExit("Application tag not found")
+
+              content = content.replace(
+                  "<application",
+                  "\n".join(additions) + "\n    <application",
+                  1
+              )
+
+              path.write_text(content, encoding="utf-8")
+
+          print("Android permissions configured successfully.")
+          print(path.read_text(encoding="utf-8"))
           PY
-          grep -E "uses-permission|uses-feature|queries" android/app/src/main/AndroidManifest.xml
 
+      # 10. Get Flutter dependencies
       - name: Get dependencies
         run: flutter pub get
 
+      # 11. Generate app launcher icons
       - name: Generate App Icons
         run: dart run flutter_launcher_icons
 
+      # 12. Analyze Flutter code
       - name: Analyze Flutter code
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
+      # 13. Build release APK
       - name: Build release APK
         run: flutter build apk --release
 
+      # 14. Verify APK
+      - name: Verify APK
+        run: |
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+
+          if [ ! -f "$APK" ]; then
+            echo "APK build failed: file not found."
+            exit 1
+          fi
+
+          ls -lh "$APK"
+
+      # 15. Upload APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
