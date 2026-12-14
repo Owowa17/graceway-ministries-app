@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'helpers.dart';
 
 class AiPrayerPage extends StatefulWidget {
@@ -14,80 +16,132 @@ class AiPrayerPage extends StatefulWidget {
 class _AiPrayerPageState extends State<AiPrayerPage> {
   final TextEditingController _controller = TextEditingController();
   final AudioPlayer _audioPlayer = AudioPlayer();
-  
-  bool _loading = false;
+  StreamSubscription<PlaybackEvent>? _playbackSub;
+
+  bool _loading = false; // waiting for the prayer text from the server
+  bool _audioLoading = false; // loading the voice
   String? _error;
+  String? _audioError;
+  String? _audioUrl;
   String? _prayerText;
   bool _isSevere = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // just_audio reports playback problems on the error channel of this stream.
+    _playbackSub = _audioPlayer.playbackEventStream.listen(
+      (_) {},
+      onError: (Object e, StackTrace st) {
+        debugPrint('Audio player error: $e');
+        if (!mounted) return;
+        setState(() {
+          _audioLoading = false;
+          _audioError = 'Your prayer is ready, but the voice could not play.';
+        });
+      },
+    );
+  }
 
   Future<void> _submit() async {
     final text = _controller.text.trim();
     if (text.isEmpty) return;
 
+    await _audioPlayer.stop();
+
     setState(() {
       _loading = true;
       _error = null;
+      _audioError = null;
+      _audioUrl = null;
       _prayerText = null;
       _isSevere = false;
     });
 
-    final client = http.Client();
+    Map<String, dynamic> data;
     try {
-      final request = http.Request('POST', Uri.parse(kScriptUrl));
-      
-      // ✅ FIXED: Stop automatic redirects so we can handle them manually
-      request.followRedirects = false; 
-      
-      request.bodyFields = {
-        'type': 'generate_ai_prayer',
-        'requestText': text,
-      };
+      final res = await http.post(
+        Uri.parse(kScriptUrl),
+        body: {
+          'type': 'generate_ai_prayer',
+          'requestText': text,
+        },
+      ).timeout(const Duration(seconds: 90));
 
-      // ✅ Increased timeout to 60 seconds because AI + TTS takes time
-      final streamedResponse = await client.send(request).timeout(const Duration(seconds: 60));
-
-      dynamic data;
-
-      // ✅ Handle the 302 Redirect (Google Apps Script standard)
-      if (streamedResponse.statusCode == 302) {
-        final redirectUrl = streamedResponse.headers['location'];
-        if (redirectUrl != null) {
-          final finalResponse = await http.get(Uri.parse(redirectUrl)).timeout(const Duration(seconds: 60));
-          data = jsonDecode(finalResponse.body);
-        } else {
-          throw Exception('Redirect URL missing from Google Apps Script.');
-        }
-      } 
-      // ✅ Handle direct 200 (if redirects are disabled by Google in the future)
-      else if (streamedResponse.statusCode == 200) {
-        final response = await http.Response.fromStream(streamedResponse);
-        data = jsonDecode(response.body);
-      } else {
-        throw Exception('Server returned HTTP ${streamedResponse.statusCode}');
-      }
-
-      if (data['status'] == 'success') {
-        setState(() {
-          _prayerText = data['prayerText'];
-          _isSevere = data['isSevere'] == true;
-        });
-        // Play the audio
-        await _audioPlayer.setUrl(data['audioUrl']);
-        _audioPlayer.play();
-      } else {
-        setState(() => _error = data['message'] ?? 'Failed to generate prayer');
-      }
+      data = jsonDecode(res.body) as Map<String, dynamic>;
     } catch (e) {
-      // ✅ Show the EXACT error in the UI so we can debug if it fails again
-      setState(() => _error = 'Error: $e'); 
-    } finally {
-      client.close();
-      setState(() => _loading = false);
+      if (!mounted) return;
+      setState(() {
+        _error = 'Network error: $e';
+        _loading = false;
+      });
+      return;
     }
+
+    if (!mounted) return;
+
+    if (data['status'] != 'success') {
+      setState(() {
+        _error = (data['message'] ?? 'Failed to generate prayer').toString();
+        _loading = false;
+      });
+      return;
+    }
+
+    final audioUrl = (data['audioUrl'] ?? '').toString();
+    debugPrint('AI Prayer audioUrl: $audioUrl');
+
+    // The text is ready, so unlock the button now.
+    // The voice loads separately and can no longer freeze the screen.
+    setState(() {
+      _prayerText = (data['prayerText'] ?? '').toString();
+      _isSevere = data['isSevere'] == true;
+      _audioUrl = audioUrl;
+      _loading = false;
+    });
+
+    await _playAudio(audioUrl);
+  }
+
+  Future<void> _playAudio(String url) async {
+    if (!url.startsWith('https://')) {
+      setState(() => _audioError = 'The voice link is missing or invalid.');
+      return;
+    }
+
+    setState(() {
+      _audioLoading = true;
+      _audioError = null;
+    });
+
+    try {
+      await _audioPlayer.setUrl(url).timeout(const Duration(seconds: 45));
+      if (!mounted) return;
+      setState(() => _audioLoading = false);
+
+      // Do not await play(): it only finishes when the audio ends.
+      unawaited(_audioPlayer.play());
+    } catch (e) {
+      debugPrint('Audio error: $e');
+      if (!mounted) return;
+      setState(() {
+        _audioLoading = false;
+        _audioError = 'Your prayer is ready, but the voice could not play.';
+      });
+    }
+  }
+
+  Future<void> _openAudioLink() async {
+    final url = _audioUrl;
+    if (url == null || url.isEmpty) return;
+    try {
+      await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    } catch (_) {}
   }
 
   @override
   void dispose() {
+    _playbackSub?.cancel();
     _controller.dispose();
     _audioPlayer.dispose();
     super.dispose();
@@ -138,7 +192,13 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
                   padding: const EdgeInsets.symmetric(vertical: 16),
                 ),
                 onPressed: _loading ? null : _submit,
-                icon: _loading ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white)) : const Icon(Icons.mic),
+                icon: _loading
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(color: Colors.white),
+                      )
+                    : const Icon(Icons.mic),
                 label: Text(_loading ? 'Generating Prayer...' : 'Pray with Me'),
               ),
             ),
@@ -150,8 +210,8 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
 
             if (_prayerText != null) ...[
               const SizedBox(height: 30),
-              
-              // ✅ SEVERE ALERT BANNER
+
+              // SEVERE ALERT BANNER
               if (_isSevere) ...[
                 Container(
                   padding: const EdgeInsets.all(16),
@@ -203,6 +263,49 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
                     Text(
                       _prayerText!,
                       style: const TextStyle(fontSize: 16, height: 1.6, fontStyle: FontStyle.italic),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // VOICE STATUS AND CONTROLS
+                    if (_audioLoading)
+                      const Row(
+                        children: [
+                          SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          SizedBox(width: 10),
+                          Text('Loading the voice...', style: TextStyle(color: Colors.black54)),
+                        ],
+                      ),
+                    if (_audioError != null) ...[
+                      Text(_audioError!, style: const TextStyle(color: Colors.deepOrange)),
+                      const SizedBox(height: 8),
+                      if (_audioUrl != null && _audioUrl!.isNotEmpty)
+                        SelectableText(
+                          'Audio link: $_audioUrl',
+                          style: const TextStyle(fontSize: 11, color: Colors.black45),
+                        ),
+                      const SizedBox(height: 8),
+                    ],
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: (_audioLoading || _audioUrl == null || _audioUrl!.isEmpty)
+                              ? null
+                              : () => _playAudio(_audioUrl!),
+                          icon: const Icon(Icons.replay),
+                          label: const Text('Play again'),
+                        ),
+                        if (_audioError != null && _audioUrl != null && _audioUrl!.isNotEmpty)
+                          OutlinedButton.icon(
+                            onPressed: _openAudioLink,
+                            icon: const Icon(Icons.open_in_new),
+                            label: const Text('Open audio link'),
+                          ),
+                      ],
                     ),
                   ],
                 ),
