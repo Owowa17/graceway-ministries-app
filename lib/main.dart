@@ -119,8 +119,9 @@ class _HomeShellState extends State<HomeShell> {
       ),
       body: _pages[_index],
       
+      // ✅ FIXED: Compact, small circular FAB
       floatingActionButton: _index == 0
-          ? FloatingActionButton.extended(
+          ? FloatingActionButton(
               onPressed: () {
                 Navigator.push(
                   context,
@@ -129,8 +130,9 @@ class _HomeShellState extends State<HomeShell> {
               },
               backgroundColor: kGold,
               foregroundColor: kBlue,
-              icon: const Icon(Icons.mic),
-              label: const Text('Pray Now', style: TextStyle(fontWeight: FontWeight.bold)),
+              mini: true, // ✅ Makes the button very small and compact
+              tooltip: 'Pray Now', 
+              child: const Icon(Icons.mic, size: 24),
             )
           : null,
           
@@ -175,7 +177,7 @@ class _HomePageState extends State<HomePage> {
     _checkStreak(); 
   }
 
-  // ✅ FIXED: Handle Google Apps Script 302 Redirect for POST requests
+  // ✅ Handle Google Apps Script 302 Redirect for POST requests
   Future<void> _checkStreak() async {
     final client = http.Client();
     try {
@@ -452,7 +454,7 @@ class _HomePageState extends State<HomePage> {
                 ],
               ),
             ),
-            const SizedBox(height: 80), 
+            const SizedBox(height: 100), // ✅ Increased padding so the mini FAB doesn't cover text
           ],
         ),
       ),
