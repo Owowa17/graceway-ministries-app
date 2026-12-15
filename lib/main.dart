@@ -1,4 +1,4 @@
-
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -10,6 +10,7 @@ import 'community.dart';
 import 'live.dart';
 import 'ai_prayer.dart';
 import 'reading_plan.dart';
+import 'find_help.dart';
 
 void main() => runApp(const GracewayApp());
 
@@ -80,11 +81,13 @@ class SplashScreen extends StatefulWidget {
 }
 
 class _SplashScreenState extends State<SplashScreen> {
+  Timer? _timer;
+
   @override
   void initState() {
     super.initState();
 
-    Future.delayed(const Duration(seconds: 2), () {
+    _timer = Timer(const Duration(seconds: 2), () {
       if (!mounted) return;
 
       Navigator.of(context).pushReplacement(
@@ -93,6 +96,12 @@ class _SplashScreenState extends State<SplashScreen> {
         ),
       );
     });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
   }
 
   @override
@@ -107,7 +116,7 @@ class _SplashScreenState extends State<SplashScreen> {
 }
 
 // ==========================================
-// HOME SHELL: 3 TABS + FAB
+// HOME SHELL: 3 TABS + ACTIONS
 // ==========================================
 
 class HomeShell extends StatefulWidget {
@@ -126,11 +135,30 @@ class _HomeShellState extends State<HomeShell> {
     'Community',
   ];
 
-  final _pages = const [
-    HomePage(),
+  // Safe whether LivePage/CommunityPage have const constructors or not.
+  late final List<Widget> _pages = [
+    const HomePage(),
     LivePage(),
     CommunityPage(),
   ];
+
+  void _openGivePage() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const GivePage(),
+      ),
+    );
+  }
+
+  void _openFindHelp() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const FindHelpPage(),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -139,30 +167,30 @@ class _HomeShellState extends State<HomeShell> {
         title: Text(_titles[_index]),
         actions: [
           IconButton(
+            icon: const Icon(Icons.handyman_outlined),
+            tooltip: 'Find Help',
+            onPressed: _openFindHelp,
+          ),
+          IconButton(
             icon: const Icon(Icons.volunteer_activism),
             tooltip: 'Give',
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => const GivePage(),
-                ),
-              );
-            },
+            onPressed: _openGivePage,
           ),
         ],
       ),
 
-      body: _pages[_index],
+      body: IndexedStack(
+        index: _index,
+        children: _pages,
+      ),
 
-      // AI PRAYER FLOATING BUTTON
       floatingActionButton: _index == 0
           ? FloatingActionButton(
               onPressed: () {
                 Navigator.push(
                   context,
                   MaterialPageRoute(
-                    builder: (context) => const AiPrayerPage(),
+                    builder: (_) => const AiPrayerPage(),
                   ),
                 );
               },
@@ -177,7 +205,6 @@ class _HomeShellState extends State<HomeShell> {
             )
           : null,
 
-      // BOTTOM NAVIGATION
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         indicatorColor: kGold.withValues(alpha: 0.35),
@@ -234,10 +261,13 @@ class _HomePageState extends State<HomePage> {
   }
 
   // ==========================================
-  // CHECK DAILY STREAK
+  // HELPER: POST TO APPS SCRIPT (HANDLES 302)
   // ==========================================
 
-  Future<void> _checkStreak() async {
+  Future<Map<String, dynamic>> _postToScript(
+    Map<String, String> fields, {
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
     final client = http.Client();
 
     try {
@@ -247,50 +277,72 @@ class _HomePageState extends State<HomePage> {
       );
 
       request.followRedirects = false;
+      request.bodyFields = fields;
 
-      request.bodyFields = {
-        'type': 'check_streak',
-        'email': 'viewer@graceway.com',
-      };
-
-      final streamedResponse = await client
-          .send(request)
-          .timeout(const Duration(seconds: 10));
-
-      dynamic data;
+      final streamedResponse =
+          await client.send(request).timeout(timeout);
 
       if (streamedResponse.statusCode == 302) {
         final redirectUrl =
             streamedResponse.headers['location'];
 
-        if (redirectUrl != null) {
-          final finalResponse = await http
-              .get(Uri.parse(redirectUrl))
-              .timeout(const Duration(seconds: 10));
+        // Always drain the streamed response to avoid leaking sockets.
+        await streamedResponse.stream.drain<void>();
 
-          if (finalResponse.statusCode == 200) {
-            data = jsonDecode(finalResponse.body);
-          }
+        if (redirectUrl == null || redirectUrl.isEmpty) {
+          throw Exception('Missing redirect location from server.');
         }
-      } else if (streamedResponse.statusCode == 200) {
-        final response =
-            await http.Response.fromStream(streamedResponse);
 
-        data = jsonDecode(response.body);
+        final finalResponse = await http
+            .get(Uri.parse(redirectUrl))
+            .timeout(timeout);
+
+        if (finalResponse.statusCode != 200) {
+          throw Exception(
+            'Server returned HTTP ${finalResponse.statusCode}',
+          );
+        }
+
+        return jsonDecode(finalResponse.body) as Map<String, dynamic>;
       }
 
-      if (data != null &&
-          data['status'] == 'success' &&
-          mounted) {
+      final response =
+          await http.Response.fromStream(streamedResponse);
+
+      if (response.statusCode != 200) {
+        throw Exception(
+          'Server returned HTTP ${response.statusCode}',
+        );
+      }
+
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } finally {
+      client.close();
+    }
+  }
+
+  // ==========================================
+  // CHECK DAILY STREAK
+  // ==========================================
+
+  Future<void> _checkStreak() async {
+    try {
+      final data = await _postToScript(
+        {
+          'type': 'check_streak',
+          'email': 'viewer@graceway.com',
+        },
+        timeout: const Duration(seconds: 10),
+      );
+
+      if (data['status'] == 'success' && mounted) {
         setState(() {
           _currentStreak =
-              int.tryParse(data['streak'].toString()) ?? 0;
+              int.tryParse(data['streak']?.toString() ?? '0') ?? 0;
         });
       }
     } catch (e) {
       debugPrint('Streak error: $e');
-    } finally {
-      client.close();
     }
   }
 
@@ -306,29 +358,26 @@ class _HomePageState extends State<HomePage> {
     try {
       final res = await http
           .get(
-            Uri.parse(
-              '$kScriptUrl?action=get_devotional',
-            ),
+            Uri.parse('$kScriptUrl?action=get_devotional'),
           )
           .timeout(const Duration(seconds: 15));
 
       if (!mounted) return;
 
       if (res.statusCode == 200) {
-        final data = jsonDecode(res.body);
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
 
         if (data['status'] == 'success') {
           setState(() {
-            _title = data['title'] ?? 'Daily Grace';
-            _verse = data['verse'] ?? '';
+            _title = (data['title'] ?? 'Daily Grace').toString();
+            _verse = (data['verse'] ?? '').toString();
             _message =
-                data['message'] ?? 'No message today.';
-            _prayer = data['prayer'] ?? '';
+                (data['message'] ?? 'No message today.').toString();
+            _prayer = (data['prayer'] ?? '').toString();
           });
         } else {
           setState(() {
-            _message =
-                'Server Error: ${data['message']}';
+            _message = 'Server Error: ${data['message']}';
           });
         }
       } else {
@@ -364,89 +413,36 @@ class _HomePageState extends State<HomePage> {
     final videoText =
         '$_verse\n\n$_message\n\nPrayer: $_prayer';
 
-    final client = http.Client();
-
     try {
-      final request = http.Request(
-        'POST',
-        Uri.parse(kScriptUrl),
+      final data = await _postToScript(
+        {
+          'type': 'generate_video',
+          'title': _title,
+          'text': videoText,
+        },
+        timeout: const Duration(seconds: 20),
       );
 
-      request.followRedirects = false;
+      if (!mounted) return;
 
-      request.bodyFields = {
-        'type': 'generate_video',
-        'title': _title,
-        'text': videoText,
-      };
-
-      final streamedResponse = await client
-          .send(request)
-          .timeout(const Duration(seconds: 20));
-
-      if (streamedResponse.statusCode == 302) {
-        final redirectUrl =
-            streamedResponse.headers['location'];
-
-        if (redirectUrl != null) {
-          final finalResponse = await http
-              .get(Uri.parse(redirectUrl))
-              .timeout(const Duration(seconds: 20));
-
-          if (finalResponse.statusCode == 200) {
-            final data = jsonDecode(finalResponse.body);
-
-            if (!mounted) return;
-
-            if (data['status'] == 'success') {
-              say(
-                context,
-                '✅ Video queued! The bot will process it shortly.',
-              );
-            } else {
-              say(
-                context,
-                '❌ Server error: ${data['message']}',
-              );
-            }
-          }
-        }
-      } else if (streamedResponse.statusCode == 200) {
-        final response =
-            await http.Response.fromStream(streamedResponse);
-
-        final data = jsonDecode(response.body);
-
-        if (!mounted) return;
-
-        if (data['status'] == 'success') {
-          say(
-            context,
-            '✅ Video queued! The bot will process it shortly.',
-          );
-        } else {
-          say(
-            context,
-            '❌ Server error: ${data['message']}',
-          );
-        }
-      } else {
-        if (!mounted) return;
-
+      if (data['status'] == 'success') {
         say(
           context,
-          '❌ Video request failed: ${streamedResponse.statusCode}',
+          '✅ Video queued! The bot will process it shortly.',
+        );
+      } else {
+        say(
+          context,
+          '❌ Server error: ${data['message']}',
         );
       }
     } catch (e) {
+      debugPrint('Video generation error: $e');
+
       if (mounted) {
         say(context, '❌ Network error: $e');
       }
-
-      debugPrint('Video generation error: $e');
     } finally {
-      client.close();
-
       if (mounted) {
         setState(() => _generatingVideo = false);
       }
@@ -454,14 +450,23 @@ class _HomePageState extends State<HomePage> {
   }
 
   // ==========================================
-  // OPEN READING PLAN
+  // NAVIGATION HELPERS
   // ==========================================
 
   void _openReadingPlan() {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => const ReadingPlanPage(),
+        builder: (_) => const ReadingPlanPage(),
+      ),
+    );
+  }
+
+  void _openFindHelp() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const FindHelpPage(),
       ),
     );
   }
@@ -483,11 +488,9 @@ class _HomePageState extends State<HomePage> {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(16),
           children: [
-
             // ==================================
             // DYNAMIC STREAK TRACKER
             // ==================================
-
             Container(
               padding: const EdgeInsets.all(16),
               margin: const EdgeInsets.only(bottom: 20),
@@ -516,9 +519,7 @@ class _HomePageState extends State<HomePage> {
                     color: Colors.white,
                     size: 40,
                   ),
-
                   const SizedBox(width: 16),
-
                   Expanded(
                     child: Column(
                       crossAxisAlignment:
@@ -532,7 +533,6 @@ class _HomePageState extends State<HomePage> {
                             fontWeight: FontWeight.bold,
                           ),
                         ),
-
                         Text(
                           _currentStreak >= 7
                               ? 'Amazing! You are building a strong habit.'
@@ -545,7 +545,6 @@ class _HomePageState extends State<HomePage> {
                       ],
                     ),
                   ),
-
                   ElevatedButton(
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.white,
@@ -554,10 +553,7 @@ class _HomePageState extends State<HomePage> {
                         borderRadius: BorderRadius.circular(20),
                       ),
                     ),
-
-                    // UPDATED VIEW PLAN ACTION
                     onPressed: _openReadingPlan,
-
                     child: const Text('View Plan'),
                   ),
                 ],
@@ -567,7 +563,6 @@ class _HomePageState extends State<HomePage> {
             // ==================================
             // MINISTRY LOGO
             // ==================================
-
             const Center(
               child: LogoImage(height: 80),
             ),
@@ -577,7 +572,6 @@ class _HomePageState extends State<HomePage> {
             // ==================================
             // PASTOR IMAGE
             // ==================================
-
             const Center(
               child: CircleAvatar(
                 radius: 40,
@@ -616,15 +610,50 @@ class _HomePageState extends State<HomePage> {
             const SizedBox(height: 24),
 
             // ==================================
+            // GRACEWAY FIND HELP CARD
+            // ==================================
+            Card(
+              elevation: 2,
+              margin: const EdgeInsets.only(bottom: 20),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFF0F7B3F),
+                  foregroundColor: Colors.white,
+                  child: Icon(Icons.handyman),
+                ),
+                title: const Text(
+                  'Graceway Find Help',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: kBlue,
+                  ),
+                ),
+                subtitle: const Text(
+                  'Verified plumbers, electricians & artisans in Ikorodu, Ikoyi, Apapa.',
+                ),
+                trailing: const Icon(
+                  Icons.arrow_forward_ios,
+                  size: 16,
+                ),
+                onTap: _openFindHelp,
+              ),
+            ),
+
+            // ==================================
             // DAILY DEVOTIONAL
             // ==================================
-
             SectionCard(
               title: _title,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-
                   if (_verse.isNotEmpty) ...[
                     Text(
                       _verse,
@@ -634,10 +663,8 @@ class _HomePageState extends State<HomePage> {
                         fontSize: 15,
                       ),
                     ),
-
                     const SizedBox(height: 8),
                   ],
-
                   if (_loading)
                     const Center(
                       child: Padding(
@@ -655,10 +682,8 @@ class _HomePageState extends State<HomePage> {
                         height: 1.5,
                       ),
                     ),
-
                     if (_prayer.isNotEmpty) ...[
                       const SizedBox(height: 16),
-
                       const Text(
                         'Prayer',
                         style: TextStyle(
@@ -667,9 +692,7 @@ class _HomePageState extends State<HomePage> {
                           fontSize: 15,
                         ),
                       ),
-
                       const SizedBox(height: 4),
-
                       Text(
                         _prayer,
                         style: const TextStyle(
@@ -679,20 +702,15 @@ class _HomePageState extends State<HomePage> {
                         ),
                       ),
                     ],
-
                     const Divider(height: 32),
-
-                    // DEVOTIONAL ACTIONS
                     Row(
                       mainAxisAlignment:
                           MainAxisAlignment.spaceEvenly,
                       children: [
-
                         TextButton.icon(
                           onPressed: _generatingVideo
                               ? null
                               : _generateShort,
-
                           icon: _generatingVideo
                               ? const SizedBox(
                                   width: 16,
@@ -706,7 +724,6 @@ class _HomePageState extends State<HomePage> {
                                   Icons.videocam_outlined,
                                   color: kBlue,
                                 ),
-
                           label: Text(
                             _generatingVideo
                                 ? 'Queueing...'
@@ -717,7 +734,6 @@ class _HomePageState extends State<HomePage> {
                             ),
                           ),
                         ),
-
                         TextButton.icon(
                           onPressed: () {
                             final textToShare =
@@ -737,12 +753,10 @@ class _HomePageState extends State<HomePage> {
                               'Devotional text copied to clipboard!',
                             );
                           },
-
                           icon: const Icon(
                             Icons.share_outlined,
                             color: kBlue,
                           ),
-
                           label: const Text(
                             'Share Text',
                             style: TextStyle(
@@ -780,45 +794,36 @@ class GivePage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: kBg,
-
       appBar: AppBar(
         title: const Text('Give with a Cheerful Heart'),
         backgroundColor: kBlue,
         foregroundColor: Colors.white,
       ),
-
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-
-          const SectionCard(
+          SectionCard(
             title: 'Support the Ministry',
-            child: Text(
+            child: const Text(
               'Your tithes and offerings support the work of the ministry.',
             ),
           ),
-
           SectionCard(
             title: 'Bank transfer',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-
                 const Text('Bank: Fidelity Bank'),
-
                 const Text(
                   'Approved Temporary Account For The Ministries: Micheal Owowa',
                 ),
-
                 const Text(
                   'Account Number: 6011920596',
                   style: TextStyle(
                     fontWeight: FontWeight.w700,
                   ),
                 ),
-
                 const SizedBox(height: 10),
-
                 OutlinedButton.icon(
                   onPressed: () {
                     Clipboard.setData(
@@ -835,12 +840,10 @@ class GivePage extends StatelessWidget {
                       ),
                     );
                   },
-
                   icon: const Icon(
                     Icons.copy,
                     size: 18,
                   ),
-
                   label: const Text(
                     'Copy account number',
                   ),
