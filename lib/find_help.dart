@@ -489,7 +489,10 @@ class _FindHelpPageState extends State<FindHelpPage> {
                   ),
                   onPressed: () => _callNumber(_emergencyNumber),
                   icon: const Icon(Icons.call, size: 18),
-                  label: const Text('Call $kEmergencyNumber', style: TextStyle(fontSize: 13)),
+                  label: const Text(
+                    'Call $_emergencyNumber',
+                    style: TextStyle(fontSize: 13),
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -518,7 +521,10 @@ class _FindHelpPageState extends State<FindHelpPage> {
               ),
               onPressed: _openWhatsApp,
               icon: const Icon(Icons.chat_outlined, size: 18),
-              label: const Text('Message pastoral care on WhatsApp', style: TextStyle(fontSize: 13)),
+              label: const Text(
+                'Message pastoral care on WhatsApp',
+                style: TextStyle(fontSize: 13),
+              ),
             ),
           ),
         ],
