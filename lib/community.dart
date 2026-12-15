@@ -1,7 +1,9 @@
 
 import 'dart:convert';
-import 'package:flutter/material.dart'; 
+
+import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+
 import 'helpers.dart';
 
 // ============================================================
@@ -105,7 +107,7 @@ class _GraceWallTabState extends State<GraceWallTab> {
       } else {
         bad = true;
       }
-    } catch (error) {
+    } catch (_) {
       bad = true;
     }
 
@@ -210,9 +212,7 @@ class _GraceWallTabState extends State<GraceWallTab> {
               'to encourage others.',
             ),
           ),
-
           const SizedBox(height: 8),
-
           FilledButton.icon(
             style: FilledButton.styleFrom(
               backgroundColor: kBlue,
@@ -223,9 +223,7 @@ class _GraceWallTabState extends State<GraceWallTab> {
             icon: const Icon(Icons.edit_outlined),
             label: const Text('Share your testimony'),
           ),
-
           const SizedBox(height: 14),
-
           if (loading && items.isEmpty)
             const Center(
               child: Padding(
@@ -235,7 +233,6 @@ class _GraceWallTabState extends State<GraceWallTab> {
                 ),
               ),
             ),
-
           if (failed && items.isEmpty)
             const SectionCard(
               title: 'Could not load',
@@ -243,7 +240,6 @@ class _GraceWallTabState extends State<GraceWallTab> {
                 'Check your internet and pull down to try again.',
               ),
             ),
-
           if (!loading && !failed && items.isEmpty)
             const SectionCard(
               title: 'Be the first',
@@ -251,7 +247,6 @@ class _GraceWallTabState extends State<GraceWallTab> {
                 'No testimonies yet. Share what God has done for you.',
               ),
             ),
-
           for (final testimony in items)
             _card(testimony),
         ],
@@ -307,13 +302,16 @@ class _TestimonyFormState extends State<TestimonyForm> {
     bool success = false;
 
     try {
-      success = await postToScript({
+      final response = await postToScript({
         'type': 'testimony',
-        'name': _name.text.trim(),
+        'name': _showName ? _name.text.trim() : '',
         'text': testimonyText,
         'showName': _showName.toString(),
       });
-    } catch (error) {
+
+      success = response['status'] == 'success' ||
+          response['ok'] == true;
+    } catch (_) {
       success = false;
     }
 
@@ -323,25 +321,18 @@ class _TestimonyFormState extends State<TestimonyForm> {
       _sending = false;
     });
 
-    final messenger = ScaffoldMessenger.of(context);
-
     if (success) {
       Navigator.of(context).pop();
 
-      messenger.showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Thank you! Your testimony will appear after review.',
-          ),
-        ),
+      say(
+        context,
+        'Thank you! Your testimony will appear after review.',
       );
     } else {
-      messenger.showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Could not send. Check your internet and try again.',
-          ),
-        ),
+      say(
+        context,
+        'Could not send. Check your internet and try again.',
+        error: true,
       );
     }
   }
@@ -368,22 +359,20 @@ class _TestimonyFormState extends State<TestimonyForm> {
                 fontWeight: FontWeight.w700,
               ),
             ),
-
             const SizedBox(height: 16),
-
             TextField(
               controller: _name,
+              enabled: _showName && !_sending,
               textCapitalization: TextCapitalization.words,
               decoration: const InputDecoration(
                 labelText: 'Your name (optional)',
                 border: OutlineInputBorder(),
               ),
             ),
-
             const SizedBox(height: 12),
-
             TextField(
               controller: _text,
+              enabled: !_sending,
               maxLines: 6,
               maxLength: 600,
               textCapitalization: TextCapitalization.sentences,
@@ -393,7 +382,6 @@ class _TestimonyFormState extends State<TestimonyForm> {
                 border: OutlineInputBorder(),
               ),
             ),
-
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               value: _showName,
@@ -407,7 +395,6 @@ class _TestimonyFormState extends State<TestimonyForm> {
                       });
                     },
             ),
-
             const Text(
               'Testimonies are reviewed before they appear. '
               'Please do not include phone numbers, addresses '
@@ -418,9 +405,7 @@ class _TestimonyFormState extends State<TestimonyForm> {
                 color: Colors.black54,
               ),
             ),
-
             const SizedBox(height: 14),
-
             SizedBox(
               width: double.infinity,
               child: FilledButton(
@@ -507,7 +492,7 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
     bool success = false;
 
     try {
-      success = await postToScript({
+      final response = await postToScript({
         'type': 'help',
         'name': _name.text.trim(),
         'contact': _contact.text.trim(),
@@ -515,7 +500,10 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
         'details': _details.text.trim(),
         'urgent': _urgent.toString(),
       });
-    } catch (error) {
+
+      success = response['status'] == 'success' ||
+          response['ok'] == true;
+    } catch (_) {
       success = false;
     }
 
@@ -543,6 +531,7 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
       say(
         context,
         'Could not send. Check your internet and try again.',
+        error: true,
       );
     }
   }
@@ -565,9 +554,7 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
           icon: const Icon(Icons.health_and_safety_outlined),
           label: const Text('Urgent help and emergency numbers'),
         ),
-
         const SizedBox(height: 14),
-
         const SectionCard(
           title: 'Ask for help',
           child: Text(
@@ -575,7 +562,6 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
             'Please do not share bank details or ID numbers.',
           ),
         ),
-
         const Text(
           'What do you need help with?',
           style: TextStyle(
@@ -583,9 +569,7 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
             fontWeight: FontWeight.w700,
           ),
         ),
-
         const SizedBox(height: 8),
-
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -605,9 +589,7 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
               ),
           ],
         ),
-
         const SizedBox(height: 14),
-
         TextField(
           controller: _name,
           enabled: !_sending,
@@ -619,9 +601,7 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
             border: OutlineInputBorder(),
           ),
         ),
-
         const SizedBox(height: 12),
-
         TextField(
           controller: _contact,
           enabled: !_sending,
@@ -633,9 +613,7 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
             border: OutlineInputBorder(),
           ),
         ),
-
         const SizedBox(height: 12),
-
         TextField(
           controller: _details,
           enabled: !_sending,
@@ -648,7 +626,6 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
             border: OutlineInputBorder(),
           ),
         ),
-
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           value: _urgent,
@@ -662,9 +639,7 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
                   });
                 },
         ),
-
         const SizedBox(height: 6),
-
         SizedBox(
           width: double.infinity,
           child: FilledButton(
@@ -679,7 +654,6 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
             ),
           ),
         ),
-
         const SizedBox(height: 20),
       ],
     );
