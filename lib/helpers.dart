@@ -14,7 +14,8 @@ const Color kBg = Color(0xFFF7F8FC);
 const Color kRed = Color(0xFFB3261E);
 
 const String kScriptUrl =
-    'https://script.google.com/macros/s/AKfycbyzT0UsnzdTGVH0xbxNWgee2PhHxjGEmmY-UdUMPmR3hTc1DC8RJpWYHLCjIf3myeDz/exec';
+    'const String kScriptUrl =
+    'https://script.google.com/macros/s/AKfycbzOG0G3IHhjpGTLX_-yj73Q70Kc2N-186yxVoo7nGpjWPUCcSFY3HqeLV7sBJZrLOkx/exec';';
 
 const String kEmergencyNumber = '112';
 const String kPastoralPhone = '08120174348';
