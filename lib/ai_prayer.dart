@@ -24,13 +24,12 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
 
   bool _loading = false;
   bool _audioLoading = false;
+  bool _isSevere = false;
 
   String? _error;
   String? _audioError;
   String? _audioUrl;
   String? _prayerText;
-
-  bool _isSevere = false;
 
   @override
   void initState() {
@@ -39,30 +38,29 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
     _playbackSub = _audioPlayer.playbackEventStream.listen(
       (_) {},
       onError: (Object error, StackTrace stackTrace) {
-        debugPrint('Graceway audio error: $error');
+        debugPrint('Graceway audio playback error: $error');
 
         if (!mounted) return;
 
         setState(() {
           _audioLoading = false;
           _audioError =
-              'Your prayer is ready, but the voice could not play.';
+              'Your prayer is ready, but the voice could not play. '
+              'Please try again.';
         });
       },
     );
   }
 
-  // Safely decode the server response.
+  // Safely decode the Apps Script response.
+  // Never print the full response because it may contain private prayers.
   Map<String, dynamic> _decodeResponse(http.Response response) {
     final body = response.body.trim();
 
-    debugPrint('AI Prayer HTTP status: ${response.statusCode}');
-    debugPrint('AI Prayer response: $body');
-
     if (body.isEmpty) {
       throw Exception(
-        'The AI server returned an empty response. '
-        'Please check your backend URL and server logs.',
+        'The server returned an empty response. '
+        'Please check your internet connection and try again.',
       );
     }
 
@@ -71,20 +69,17 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
     try {
       decoded = jsonDecode(body);
     } catch (_) {
-      final preview = body.length > 300
-          ? body.substring(0, 300)
-          : body;
-
       throw Exception(
-        'The AI server returned an invalid response '
+        'The server returned an invalid response '
         '(HTTP ${response.statusCode}). '
-        'Server response: $preview',
+        'Please check your Apps Script deployment.',
       );
     }
 
     if (decoded is! Map) {
       throw Exception(
-        'Unexpected server response. The server must return a JSON object.',
+        'Unexpected server response. '
+        'The server must return a JSON object.',
       );
     }
 
@@ -113,18 +108,26 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
       return;
     }
 
+    if (text.length < 3) {
+      setState(() {
+        _error = 'Please enter a little more detail.';
+      });
+      return;
+    }
+
     if (_loading) return;
 
     try {
       await _audioPlayer.stop();
     } catch (e) {
-      debugPrint('Audio stop error: $e');
+      debugPrint('Graceway audio stop error: $e');
     }
 
     if (!mounted) return;
 
     setState(() {
       _loading = true;
+      _audioLoading = false;
       _error = null;
       _audioError = null;
       _audioUrl = null;
@@ -150,8 +153,6 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
 
       final data = _decodeResponse(response);
 
-      if (!mounted) return;
-
       if (data['status'] != 'success') {
         throw Exception(
           (data['message'] ??
@@ -161,7 +162,8 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
         );
       }
 
-      final prayer = (data['prayerText'] ?? '').toString().trim();
+      final prayer =
+          (data['prayerText'] ?? '').toString().trim();
 
       if (prayer.isEmpty) {
         throw Exception(
@@ -170,28 +172,49 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
         );
       }
 
-      final audioUrl = (data['audioUrl'] ?? '').toString().trim();
+      final audioUrl =
+          (data['audioUrl'] ?? '').toString().trim();
 
-      debugPrint('AI Prayer audio URL: $audioUrl');
+      final audioMessage =
+          (data['audioMessage'] ?? '').toString().trim();
+
+      final severeValue = data['isSevere'];
+
+      final isSevere = severeValue == true ||
+          severeValue.toString().toLowerCase() == 'true';
+
+      if (!mounted) return;
 
       setState(() {
         _prayerText = prayer;
-        _isSevere = data['isSevere'] == true;
-        _audioUrl = audioUrl.isNotEmpty ? audioUrl : null;
+        _isSevere = isSevere;
+        _audioUrl = _isValidAudioUrl(audioUrl)
+            ? audioUrl
+            : null;
         _loading = false;
+
+        if (audioUrl.isEmpty || !_isValidAudioUrl(audioUrl)) {
+          _audioError = audioMessage.isNotEmpty
+              ? audioMessage
+              : 'Your prayer is ready. Voice audio is unavailable.';
+        }
       });
 
-      // Generate/show the prayer first.
-      // Audio is handled separately so it cannot block the prayer.
-      if (audioUrl.isNotEmpty) {
-        await _playAudio(audioUrl);
-      } else {
-        setState(() {
-          _audioError = 'Your prayer is ready. Voice audio is unavailable.';
-        });
+      // Prayer text is displayed independently of audio.
+      if (_audioUrl != null) {
+        await _playAudio(_audioUrl!);
       }
+    } on TimeoutException {
+      if (!mounted) return;
+
+      setState(() {
+        _loading = false;
+        _error =
+            'The request took too long. Please check your internet '
+            'connection and try again.';
+      });
     } catch (e) {
-      debugPrint('AI Prayer generation error: $e');
+      debugPrint('Graceway AI Prayer error: $e');
 
       if (!mounted) return;
 
@@ -202,12 +225,21 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
     }
   }
 
+  bool _isValidAudioUrl(String url) {
+    final uri = Uri.tryParse(url);
+
+    return uri != null &&
+        uri.scheme == 'https' &&
+        uri.host.isNotEmpty;
+  }
+
   Future<void> _playAudio(String url) async {
-    if (!url.startsWith('https://')) {
+    if (!_isValidAudioUrl(url)) {
       if (!mounted) return;
 
       setState(() {
         _audioError = 'The voice link is missing or invalid.';
+        _audioLoading = false;
       });
       return;
     }
@@ -220,6 +252,8 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
     });
 
     try {
+      await _audioPlayer.stop();
+
       await _audioPlayer
           .setUrl(url)
           .timeout(const Duration(seconds: 45));
@@ -230,10 +264,35 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
         _audioLoading = false;
       });
 
-      // Do not await play(): it completes when playback ends.
-      unawaited(_audioPlayer.play());
+      // Playback is handled separately so the prayer remains visible.
+      unawaited(_startPlayback());
+    } on TimeoutException {
+      if (!mounted) return;
+
+      setState(() {
+        _audioLoading = false;
+        _audioError =
+            'Loading the voice took too long. Please try again.';
+      });
     } catch (e) {
-      debugPrint('Graceway audio playback error: $e');
+      debugPrint('Graceway audio loading error: $e');
+
+      if (!mounted) return;
+
+      setState(() {
+        _audioLoading = false;
+        _audioError =
+            'Your prayer is ready, but the voice could not load. '
+            'Please try again.';
+      });
+    }
+  }
+
+  Future<void> _startPlayback() async {
+    try {
+      await _audioPlayer.play();
+    } catch (e) {
+      debugPrint('Graceway audio playback failed: $e');
 
       if (!mounted) return;
 
@@ -241,7 +300,7 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
         _audioLoading = false;
         _audioError =
             'Your prayer is ready, but the voice could not play. '
-            'You can try again.';
+            'Please try again.';
       });
     }
   }
@@ -249,15 +308,19 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
   Future<void> _openAudioLink() async {
     final url = _audioUrl;
 
-    if (url == null || url.isEmpty) return;
+    if (url == null || !_isValidAudioUrl(url)) return;
 
     try {
-      await launchUrl(
+      final opened = await launchUrl(
         Uri.parse(url),
         mode: LaunchMode.externalApplication,
       );
+
+      if (!opened) {
+        throw Exception('Unable to open audio link.');
+      }
     } catch (e) {
-      debugPrint('Could not open audio link: $e');
+      debugPrint('Graceway audio link error: $e');
 
       if (!mounted) return;
 
@@ -271,7 +334,7 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
   void dispose() {
     _playbackSub?.cancel();
     _controller.dispose();
-    _audioPlayer.dispose();
+    unawaited(_audioPlayer.dispose());
     super.dispose();
   }
 
@@ -353,9 +416,7 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
                 style: FilledButton.styleFrom(
                   backgroundColor: kBlue,
                   foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 18,
-                  ),
+                  padding: const EdgeInsets.symmetric(vertical: 18),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(40),
                   ),
@@ -370,7 +431,7 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
                           strokeWidth: 2,
                         ),
                       )
-                    : const Icon(Icons.mic),
+                    : const Icon(Icons.volunteer_activism),
                 label: Text(
                   _loading ? 'Generating Prayer...' : 'Pray with Me',
                   style: const TextStyle(
@@ -389,9 +450,7 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
                 decoration: BoxDecoration(
                   color: Colors.red.shade50,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: Colors.red.shade200,
-                  ),
+                  border: Border.all(color: Colors.red.shade200),
                 ),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -424,9 +483,7 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     color: Colors.red.shade50,
-                    border: Border.all(
-                      color: Colors.red,
-                    ),
+                    border: Border.all(color: Colors.red),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: const Column(
@@ -514,9 +571,7 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
                     ),
 
                     const SizedBox(height: 20),
-
                     const Divider(),
-
                     const SizedBox(height: 12),
 
                     const Row(
@@ -563,6 +618,7 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
                         _audioError!,
                         style: const TextStyle(
                           color: Colors.deepOrange,
+                          height: 1.4,
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -575,8 +631,7 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
                         OutlinedButton.icon(
                           onPressed: (
                             _audioLoading ||
-                            _audioUrl == null ||
-                            _audioUrl!.isEmpty
+                            _audioUrl == null
                           )
                               ? null
                               : () => _playAudio(_audioUrl!),
@@ -585,8 +640,7 @@ class _AiPrayerPageState extends State<AiPrayerPage> {
                         ),
 
                         if (_audioError != null &&
-                            _audioUrl != null &&
-                            _audioUrl!.isNotEmpty)
+                            _audioUrl != null)
                           OutlinedButton.icon(
                             onPressed: _openAudioLink,
                             icon: const Icon(Icons.open_in_new),
