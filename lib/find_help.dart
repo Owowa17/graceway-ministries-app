@@ -1,3 +1,4 @@
+
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -9,12 +10,18 @@ import 'helpers.dart';
 
 /* =====================================================
    CONFIG
-   Uses kScriptUrl from helpers.dart (no placeholder URL)
+   Uses kScriptUrl from helpers.dart
    ===================================================== */
 
 String get kFindHelpWebAppUrl => kScriptUrl;
 
-const List<String> kAllowedAreas = ['Ikorodu', 'Ikoyi', 'Apapa'];
+const List<String> kAllowedAreas = [
+  'Ikorodu',
+  'Ikoyi',
+  'Apapa',
+  'Lekki',
+  'Ajah',
+];
 
 const List<String> kCategories = [
   'All',
@@ -29,6 +36,7 @@ const List<String> kCategories = [
   'Generator Repair',
   'Tailor',
   'Welder',
+  'Others',
 ];
 
 const Color kFindHelpGreen = Color(0xFF0F7B3F);
@@ -130,8 +138,11 @@ class FindHelpApi {
     }
 
     final items = data['items'] as List<dynamic>? ?? [];
+
     return items
-        .map((e) => FindHelpProvider.fromJson(e as Map<String, dynamic>))
+        .map((e) => FindHelpProvider.fromJson(
+              Map<String, dynamic>.from(e as Map),
+            ))
         .toList();
   }
 
@@ -151,6 +162,7 @@ class FindHelpApi {
     }
 
     final decoded = jsonDecode(res.body);
+
     if (decoded is! Map) {
       throw Exception('Invalid server response.');
     }
@@ -177,9 +189,11 @@ class FindHelpApi {
       'jobCategory': jobCategory,
       'verifiedJob': verifiedJob,
     });
+
     if (data['status'] != 'success') {
       throw Exception(data['message'] ?? 'Unable to submit review.');
     }
+
     return (data['message'] ?? 'Review submitted.').toString();
   }
 
@@ -200,9 +214,11 @@ class FindHelpApi {
       'description': description,
       'urgency': urgency,
     });
+
     if (data['status'] != 'success') {
       throw Exception(data['message'] ?? 'Unable to submit request.');
     }
+
     return (data['message'] ?? 'Request submitted.').toString();
   }
 
@@ -227,9 +243,11 @@ class FindHelpApi {
       'identityDetails': identityDetails,
       'guarantorDetails': guarantorDetails,
     });
+
     if (data['status'] != 'success') {
       throw Exception(data['message'] ?? 'Unable to submit application.');
     }
+
     return (data['message'] ?? 'Application submitted.').toString();
   }
 }
@@ -265,23 +283,28 @@ class _FindHelpPageState extends State<FindHelpPage> {
   }
 
   Future<void> _loadProviders() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
 
     try {
       final items = await _api.getProviders(
         area: _selectedArea,
         category: _selectedCategory,
       );
+
       if (!mounted) return;
+
       setState(() {
         _providers = items;
         _loading = false;
       });
     } catch (e) {
       if (!mounted) return;
+
       setState(() {
         _error = e.toString();
         _loading = false;
@@ -291,21 +314,39 @@ class _FindHelpPageState extends State<FindHelpPage> {
 
   Future<void> _openWhatsApp(String url) async {
     final uri = Uri.tryParse(url);
+
     if (uri == null) {
       say(context, 'Invalid WhatsApp link.', error: true);
       return;
     }
-    final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
-    if (!ok) {
+
+    try {
+      final ok = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+
+      if (!ok) {
+        await Clipboard.setData(ClipboardData(text: url));
+
+        if (!mounted) return;
+
+        say(context, 'Could not open WhatsApp. Link copied to clipboard.');
+      }
+    } catch (_) {
       await Clipboard.setData(ClipboardData(text: url));
+
       if (!mounted) return;
-      say(context, 'Could not open WhatsApp. Link copied to clipboard.');
+
+      say(context, 'WhatsApp link copied to clipboard.');
     }
   }
 
   Future<void> _copyShareText(String text) async {
     await Clipboard.setData(ClipboardData(text: text));
+
     if (!mounted) return;
+
     say(context, 'Trust card copied. Paste it in a WhatsApp group.');
   }
 
@@ -322,6 +363,7 @@ class _FindHelpPageState extends State<FindHelpPage> {
         initialArea: _selectedArea,
       ),
     );
+
     if (result != null && mounted) {
       say(context, result);
     }
@@ -340,6 +382,7 @@ class _FindHelpPageState extends State<FindHelpPage> {
         initialArea: _selectedArea,
       ),
     );
+
     if (result != null && mounted) {
       say(context, result);
     }
@@ -359,6 +402,7 @@ class _FindHelpPageState extends State<FindHelpPage> {
         defaultArea: p.area,
       ),
     );
+
     if (result != null && mounted) {
       say(context, result);
       _loadProviders();
@@ -425,6 +469,7 @@ class _FindHelpPageState extends State<FindHelpPage> {
                 selected: _selectedArea == area,
                 onTap: () {
                   if (_selectedArea == area) return;
+
                   setState(() => _selectedArea = area);
                   _loadProviders();
                 },
@@ -451,12 +496,14 @@ class _FindHelpPageState extends State<FindHelpPage> {
               separatorBuilder: (_, __) => const SizedBox(width: 8),
               itemBuilder: (_, i) {
                 final cat = kCategories[i];
+
                 return _FilterPill(
                   label: cat,
                   selected: _selectedCategory == cat,
                   compact: true,
                   onTap: () {
                     if (_selectedCategory == cat) return;
+
                     setState(() => _selectedCategory = cat);
                     _loadProviders();
                   },
@@ -520,7 +567,8 @@ class _FindHelpPageState extends State<FindHelpPage> {
               child: Padding(
                 padding: EdgeInsets.symmetric(horizontal: 32),
                 child: Text(
-                  'No approved providers listed here yet.\nTry another category or tap "I Need Help".',
+                  'No approved providers listed here yet.\n'
+                  'Try another category or tap "I Need Help".',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: Colors.black54),
                 ),
@@ -539,6 +587,7 @@ class _FindHelpPageState extends State<FindHelpPage> {
         itemCount: _providers.length,
         itemBuilder: (_, i) {
           final p = _providers[i];
+
           return _ProviderCard(
             provider: p,
             onWhatsApp: () => _openWhatsApp(p.whatsappLink),
@@ -552,7 +601,7 @@ class _FindHelpPageState extends State<FindHelpPage> {
 }
 
 /* =====================================================
-   CUSTOM FILTER PILL (HIGH CONTRAST)
+   CUSTOM FILTER PILL
    ===================================================== */
 
 class _FilterPill extends StatelessWidget {
@@ -643,7 +692,9 @@ class _ProviderCard extends StatelessWidget {
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       elevation: 1,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -662,8 +713,10 @@ class _ProviderCard extends StatelessWidget {
                   ),
                 ),
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
                     color: _trustColor().withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(20),
@@ -693,7 +746,11 @@ class _ProviderCard extends StatelessWidget {
                 padding: EdgeInsets.only(top: 6),
                 child: Row(
                   children: [
-                    Icon(Icons.verified, size: 16, color: kFindHelpGreen),
+                    Icon(
+                      Icons.verified,
+                      size: 16,
+                      color: kFindHelpGreen,
+                    ),
                     SizedBox(width: 4),
                     Text(
                       'Identity Checked',
@@ -711,7 +768,10 @@ class _ProviderCard extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
                   provider.description,
-                  style: const TextStyle(fontSize: 13.5, height: 1.35),
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    height: 1.35,
+                  ),
                 ),
               ),
             if (provider.address.isNotEmpty)
@@ -752,7 +812,10 @@ class _ProviderCard extends StatelessWidget {
                 else
                   const Text(
                     'No vouches yet',
-                    style: TextStyle(fontSize: 12.5, color: Colors.black45),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: Colors.black45,
+                    ),
                   ),
                 if (provider.verifiedJobsCount > 0) ...[
                   const SizedBox(width: 10),
@@ -800,12 +863,17 @@ class _ProviderCard extends StatelessWidget {
                   onPressed: onReview,
                   style: OutlinedButton.styleFrom(
                     foregroundColor: kBlue,
-                    side: const BorderSide(color: Color(0xFFB0BEC5)),
+                    side: const BorderSide(
+                      color: Color(0xFFB0BEC5),
+                    ),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10),
                     ),
                   ),
-                  icon: const Icon(Icons.rate_review_outlined, size: 16),
+                  icon: const Icon(
+                    Icons.rate_review_outlined,
+                    size: 16,
+                  ),
                   label: const Text('Vouch'),
                 ),
               ],
@@ -847,6 +915,7 @@ class _RequestHelpSheetState extends State<_RequestHelpSheet> {
   @override
   void initState() {
     super.initState();
+
     _area = kAllowedAreas.contains(widget.initialArea)
         ? widget.initialArea
         : 'Ikorodu';
@@ -881,10 +950,13 @@ class _RequestHelpSheetState extends State<_RequestHelpSheet> {
         description: desc,
         urgency: _urgency,
       );
+
       if (!mounted) return;
+
       Navigator.of(context).pop(msg);
     } catch (e) {
       if (!mounted) return;
+
       setState(() => _submitting = false);
       say(context, '$e', error: true);
     }
@@ -895,7 +967,12 @@ class _RequestHelpSheetState extends State<_RequestHelpSheet> {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + bottomInset),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        16,
+        16,
+        16 + bottomInset,
+      ),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -912,7 +989,10 @@ class _RequestHelpSheetState extends State<_RequestHelpSheet> {
             const SizedBox(height: 4),
             const Text(
               'Tell us what you need. We will match you with a verified provider.',
-              style: TextStyle(color: Colors.black54, fontSize: 13),
+              style: TextStyle(
+                color: Colors.black54,
+                fontSize: 13,
+              ),
             ),
             const SizedBox(height: 12),
             TextField(
@@ -942,13 +1022,17 @@ class _RequestHelpSheetState extends State<_RequestHelpSheet> {
                       border: OutlineInputBorder(),
                     ),
                     items: kAllowedAreas
-                        .map((a) => DropdownMenuItem(
-                              value: a,
-                              child: Text(a),
-                            ))
+                        .map(
+                          (a) => DropdownMenuItem(
+                            value: a,
+                            child: Text(a),
+                          ),
+                        )
                         .toList(),
                     onChanged: (v) {
-                      if (v != null) setState(() => _area = v);
+                      if (v != null) {
+                        setState(() => _area = v);
+                      }
                     },
                   ),
                 ),
@@ -962,13 +1046,20 @@ class _RequestHelpSheetState extends State<_RequestHelpSheet> {
                     ),
                     items: kCategories
                         .where((c) => c != 'All')
-                        .map((c) => DropdownMenuItem(
-                              value: c,
-                              child: Text(c, overflow: TextOverflow.ellipsis),
-                            ))
+                        .map(
+                          (c) => DropdownMenuItem(
+                            value: c,
+                            child: Text(
+                              c,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        )
                         .toList(),
                     onChanged: (v) {
-                      if (v != null) setState(() => _category = v);
+                      if (v != null) {
+                        setState(() => _category = v);
+                      }
                     },
                   ),
                 ),
@@ -994,13 +1085,17 @@ class _RequestHelpSheetState extends State<_RequestHelpSheet> {
                 ChoiceChip(
                   label: const Text('Normal'),
                   selected: _urgency == 'Normal',
-                  onSelected: (_) => setState(() => _urgency = 'Normal'),
+                  onSelected: (_) {
+                    setState(() => _urgency = 'Normal');
+                  },
                 ),
                 const SizedBox(width: 8),
                 ChoiceChip(
                   label: const Text('Emergency'),
                   selected: _urgency == 'Emergency',
-                  onSelected: (_) => setState(() => _urgency = 'Emergency'),
+                  onSelected: (_) {
+                    setState(() => _urgency = 'Emergency');
+                  },
                 ),
               ],
             ),
@@ -1069,6 +1164,7 @@ class _ReviewSheetState extends State<_ReviewSheet> {
 
   Future<void> _submit() async {
     final name = _nameCtrl.text.trim();
+
     if (name.isEmpty) {
       say(context, 'Please enter your name.', error: true);
       return;
@@ -1086,10 +1182,13 @@ class _ReviewSheetState extends State<_ReviewSheet> {
         jobCategory: widget.provider.category,
         verifiedJob: _verifiedJob,
       );
+
       if (!mounted) return;
+
       Navigator.of(context).pop(msg);
     } catch (e) {
       if (!mounted) return;
+
       setState(() => _submitting = false);
       say(context, '$e', error: true);
     }
@@ -1100,7 +1199,12 @@ class _ReviewSheetState extends State<_ReviewSheet> {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + bottomInset),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        16,
+        16,
+        16 + bottomInset,
+      ),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1134,7 +1238,9 @@ class _ReviewSheetState extends State<_ReviewSheet> {
               divisions: 4,
               label: '$_rating / 5',
               activeColor: kFindHelpGreen,
-              onChanged: (v) => setState(() => _rating = v.round()),
+              onChanged: (v) {
+                setState(() => _rating = v.round());
+              },
             ),
             Text(
               '$_rating star${_rating == 1 ? '' : 's'}',
@@ -1155,7 +1261,9 @@ class _ReviewSheetState extends State<_ReviewSheet> {
               title: const Text('I actually hired this provider'),
               value: _verifiedJob,
               activeColor: kFindHelpGreen,
-              onChanged: (v) => setState(() => _verifiedJob = v),
+              onChanged: (v) {
+                setState(() => _verifiedJob = v);
+              },
             ),
             const SizedBox(height: 8),
             SizedBox(
@@ -1200,7 +1308,8 @@ class _ProviderApplySheet extends StatefulWidget {
   });
 
   @override
-  State<_ProviderApplySheet> createState() => _ProviderApplySheetState();
+  State<_ProviderApplySheet> createState() =>
+      _ProviderApplySheetState();
 }
 
 class _ProviderApplySheetState extends State<_ProviderApplySheet> {
@@ -1218,6 +1327,7 @@ class _ProviderApplySheetState extends State<_ProviderApplySheet> {
   @override
   void initState() {
     super.initState();
+
     _area = kAllowedAreas.contains(widget.initialArea)
         ? widget.initialArea
         : 'Ikorodu';
@@ -1264,10 +1374,13 @@ class _ProviderApplySheetState extends State<_ProviderApplySheet> {
         identityDetails: identity,
         guarantorDetails: guarantor,
       );
+
       if (!mounted) return;
+
       Navigator.of(context).pop(msg);
     } catch (e) {
       if (!mounted) return;
+
       setState(() => _submitting = false);
       say(context, '$e', error: true);
     }
@@ -1278,7 +1391,12 @@ class _ProviderApplySheetState extends State<_ProviderApplySheet> {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + bottomInset),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        16,
+        16,
+        16 + bottomInset,
+      ),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1294,8 +1412,12 @@ class _ProviderApplySheetState extends State<_ProviderApplySheet> {
             ),
             const SizedBox(height: 4),
             const Text(
-              'Submit your details for verification. Approved providers appear in search.',
-              style: TextStyle(color: Colors.black54, fontSize: 13),
+              'Submit your details for verification. '
+              'Approved providers appear in search.',
+              style: TextStyle(
+                color: Colors.black54,
+                fontSize: 13,
+              ),
             ),
             const SizedBox(height: 12),
             TextField(
@@ -1325,13 +1447,17 @@ class _ProviderApplySheetState extends State<_ProviderApplySheet> {
                       border: OutlineInputBorder(),
                     ),
                     items: kAllowedAreas
-                        .map((a) => DropdownMenuItem(
-                              value: a,
-                              child: Text(a),
-                            ))
+                        .map(
+                          (a) => DropdownMenuItem(
+                            value: a,
+                            child: Text(a),
+                          ),
+                        )
                         .toList(),
                     onChanged: (v) {
-                      if (v != null) setState(() => _area = v);
+                      if (v != null) {
+                        setState(() => _area = v);
+                      }
                     },
                   ),
                 ),
@@ -1345,13 +1471,20 @@ class _ProviderApplySheetState extends State<_ProviderApplySheet> {
                     ),
                     items: kCategories
                         .where((c) => c != 'All')
-                        .map((c) => DropdownMenuItem(
-                              value: c,
-                              child: Text(c, overflow: TextOverflow.ellipsis),
-                            ))
+                        .map(
+                          (c) => DropdownMenuItem(
+                            value: c,
+                            child: Text(
+                              c,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        )
                         .toList(),
                     onChanged: (v) {
-                      if (v != null) setState(() => _category = v);
+                      if (v != null) {
+                        setState(() => _category = v);
+                      }
                     },
                   ),
                 ),
