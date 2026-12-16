@@ -1,467 +1,333 @@
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
-import 'package:url_launcher/url_launcher.dart';
 
 import 'helpers.dart';
 
-/* =====================================================
-   CONFIG
-   Uses kScriptUrl from helpers.dart (no placeholder URL)
-   ===================================================== */
-
-String get kFindHelpWebAppUrl => kScriptUrl;
-
-const List<String> kAllowedAreas = ['Ikorodu', 'Ikoyi', 'Apapa'];
-
-const List<String> kCategories = [
-  'All',
-  'Plumber',
-  'Electrician',
-  'Phone Repair',
-  'Carpenter',
-  'Painter',
-  'Mechanic',
-  'Cleaner',
-  'AC Technician',
-  'Generator Repair',
-  'Tailor',
-  'Welder',
-];
-
-const Color kFindHelpGreen = Color(0xFF0F7B3F);
-const Color kFindHelpDarkGreen = Color(0xFF0A5C2E);
-
-/* =====================================================
-   MODEL
-   ===================================================== */
-
-class FindHelpProvider {
-  final String providerId;
-  final String name;
-  final String category;
-  final String area;
-  final String address;
-  final String description;
-  final String whatsapp;
-  final bool identityChecked;
-  final int trustScore;
-  final double averageRating;
-  final int reviewsCount;
-  final int verifiedJobsCount;
-  final String whatsappLink;
-  final String shareText;
-
-  FindHelpProvider({
-    required this.providerId,
-    required this.name,
-    required this.category,
-    required this.area,
-    required this.address,
-    required this.description,
-    required this.whatsapp,
-    required this.identityChecked,
-    required this.trustScore,
-    required this.averageRating,
-    required this.reviewsCount,
-    required this.verifiedJobsCount,
-    required this.whatsappLink,
-    required this.shareText,
-  });
-
-  factory FindHelpProvider.fromJson(Map<String, dynamic> json) {
-    return FindHelpProvider(
-      providerId: (json['providerId'] ?? '').toString(),
-      name: (json['name'] ?? '').toString(),
-      category: (json['category'] ?? '').toString(),
-      area: (json['area'] ?? '').toString(),
-      address: (json['address'] ?? '').toString(),
-      description: (json['description'] ?? '').toString(),
-      whatsapp: (json['whatsapp'] ?? '').toString(),
-      identityChecked: json['identityChecked'] == true,
-      trustScore: int.tryParse('${json['trustScore'] ?? 0}') ?? 0,
-      averageRating:
-          double.tryParse('${json['averageRating'] ?? 0}') ?? 0,
-      reviewsCount: int.tryParse('${json['reviewsCount'] ?? 0}') ?? 0,
-      verifiedJobsCount:
-          int.tryParse('${json['verifiedJobsCount'] ?? 0}') ?? 0,
-      whatsappLink: (json['whatsappLink'] ?? '').toString(),
-      shareText: (json['shareText'] ?? '').toString(),
-    );
-  }
-}
-
-/* =====================================================
-   API SERVICE
-   ===================================================== */
-
-class FindHelpApi {
-  final String baseUrl;
-
-  FindHelpApi({String? baseUrl})
-      : baseUrl = baseUrl ?? kFindHelpWebAppUrl;
-
-  Future<List<FindHelpProvider>> getProviders({
-    required String area,
-    String category = 'All',
-  }) async {
-    final uri = Uri.parse(baseUrl).replace(queryParameters: {
-      'area': area,
-      'category': category,
-    });
-
-    final res = await http.get(uri).timeout(const Duration(seconds: 25));
-
-    if (res.statusCode != 200) {
-      throw Exception('Server error (${res.statusCode})');
-    }
-
-    final decoded = jsonDecode(res.body);
-    if (decoded is! Map) {
-      throw Exception('Invalid server response.');
-    }
-
-    final data = Map<String, dynamic>.from(decoded);
-
-    if (data['status'] != 'success') {
-      throw Exception(data['message'] ?? 'Unable to load providers.');
-    }
-
-    final items = data['items'] as List<dynamic>? ?? [];
-    return items
-        .map((e) => FindHelpProvider.fromJson(e as Map<String, dynamic>))
-        .toList();
-  }
-
-  Future<Map<String, dynamic>> postAction(
-    Map<String, dynamic> body,
-  ) async {
-    final res = await http
-        .post(
-          Uri.parse(baseUrl),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode(body),
-        )
-        .timeout(const Duration(seconds: 30));
-
-    if (res.statusCode < 200 || res.statusCode >= 400) {
-      throw Exception('Server error (${res.statusCode})');
-    }
-
-    final decoded = jsonDecode(res.body);
-    if (decoded is! Map) {
-      throw Exception('Invalid server response.');
-    }
-
-    return Map<String, dynamic>.from(decoded);
-  }
-
-  Future<String> submitReview({
-    required String providerId,
-    required String customerName,
-    required String customerArea,
-    required int rating,
-    required String comment,
-    required String jobCategory,
-    required bool verifiedJob,
-  }) async {
-    final data = await postAction({
-      'action': 'submitReview',
-      'providerId': providerId,
-      'customerName': customerName,
-      'customerArea': customerArea,
-      'rating': rating,
-      'comment': comment,
-      'jobCategory': jobCategory,
-      'verifiedJob': verifiedJob,
-    });
-    if (data['status'] != 'success') {
-      throw Exception(data['message'] ?? 'Unable to submit review.');
-    }
-    return (data['message'] ?? 'Review submitted.').toString();
-  }
-
-  Future<String> createServiceRequest({
-    required String customerName,
-    required String whatsapp,
-    required String area,
-    required String category,
-    required String description,
-    required String urgency,
-  }) async {
-    final data = await postAction({
-      'action': 'createRequest',
-      'customerName': customerName,
-      'whatsapp': whatsapp,
-      'area': area,
-      'category': category,
-      'description': description,
-      'urgency': urgency,
-    });
-    if (data['status'] != 'success') {
-      throw Exception(data['message'] ?? 'Unable to submit request.');
-    }
-    return (data['message'] ?? 'Request submitted.').toString();
-  }
-
-  Future<String> submitProviderApplication({
-    required String name,
-    required String category,
-    required String area,
-    required String address,
-    required String description,
-    required String whatsapp,
-    required String identityDetails,
-    required String guarantorDetails,
-  }) async {
-    final data = await postAction({
-      'action': 'submitApplication',
-      'name': name,
-      'category': category,
-      'area': area,
-      'address': address,
-      'description': description,
-      'whatsapp': whatsapp,
-      'identityDetails': identityDetails,
-      'guarantorDetails': guarantorDetails,
-    });
-    if (data['status'] != 'success') {
-      throw Exception(data['message'] ?? 'Unable to submit application.');
-    }
-    return (data['message'] ?? 'Application submitted.').toString();
-  }
-}
-
-/* =====================================================
-   MAIN PAGE
-   ===================================================== */
+// ============================================================
+// GRACEWAY LIFE CONNECT
+// FIND HELP PAGE
+//
+// Uses the existing Apps Script help endpoint:
+// POST { type: 'help', name, contact, need, details, urgent }
+//
+// Existing backend response expected:
+// { status: 'success' } or { ok: true }
+// ============================================================
 
 class FindHelpPage extends StatefulWidget {
-  final String? webAppUrl;
-
-  const FindHelpPage({super.key, this.webAppUrl});
+  const FindHelpPage({super.key});
 
   @override
   State<FindHelpPage> createState() => _FindHelpPageState();
 }
 
 class _FindHelpPageState extends State<FindHelpPage> {
-  late final FindHelpApi _api;
+  final _formKey = GlobalKey<FormState>();
 
-  String _selectedArea = 'Ikorodu';
-  String _selectedCategory = 'All';
+  final TextEditingController _nameController =
+      TextEditingController();
 
-  bool _loading = false;
-  String? _error;
-  List<FindHelpProvider> _providers = [];
+  final TextEditingController _contactController =
+      TextEditingController();
+
+  final TextEditingController _detailsController =
+      TextEditingController();
+
+  final List<Map<String, dynamic>> _categories = [
+    {
+      'name': 'Jobs & Employment',
+      'icon': Icons.work_outline,
+      'description': 'Find jobs and career opportunities.',
+    },
+    {
+      'name': 'Education & Scholarships',
+      'icon': Icons.school_outlined,
+      'description': 'Find educational support and scholarships.',
+    },
+    {
+      'name': 'Business & Funding',
+      'icon': Icons.business_center_outlined,
+      'description': 'Business opportunities and funding support.',
+    },
+    {
+      'name': 'Professional Services',
+      'icon': Icons.handyman_outlined,
+      'description': 'Find trusted professionals and service providers.',
+    },
+    {
+      'name': 'Financial & Community Support',
+      'icon': Icons.volunteer_activism_outlined,
+      'description': 'Request community assistance.',
+    },
+    {
+      'name': 'Mentorship & Skills',
+      'icon': Icons.lightbulb_outline,
+      'description': 'Find mentors and learn useful skills.',
+    },
+    {
+      'name': 'Other',
+      'icon': Icons.more_horiz,
+      'description': 'Tell us what you need.',
+    },
+  ];
+
+  String _selectedCategory = 'Jobs & Employment';
+  bool _urgent = false;
+  bool _submitting = false;
+
+  static const Color _blue = Color(0xFF14307A);
+  static const Color _gold = Color(0xFFC9A24B);
+  static const Color _background = Color(0xFFF7F8FC);
 
   @override
-  void initState() {
-    super.initState();
-    _api = FindHelpApi(baseUrl: widget.webAppUrl ?? kFindHelpWebAppUrl);
-    _loadProviders();
+  void dispose() {
+    _nameController.dispose();
+    _contactController.dispose();
+    _detailsController.dispose();
+    super.dispose();
   }
 
-  Future<void> _loadProviders() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  void _showMessage(String message, {bool error = false}) {
+    if (!mounted) return;
 
-    try {
-      final items = await _api.getProviders(
-        area: _selectedArea,
-        category: _selectedCategory,
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: error ? Colors.red.shade700 : _blue,
+          behavior: SnackBarBehavior.floating,
+        ),
       );
-      if (!mounted) return;
-      setState(() {
-        _providers = items;
-        _loading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.toString();
-        _loading = false;
-      });
-    }
   }
 
-  Future<void> _openWhatsApp(String url) async {
-    final uri = Uri.tryParse(url);
-    if (uri == null) {
-      say(context, 'Invalid WhatsApp link.', error: true);
+  Future<void> _submitRequest() async {
+    if (_submitting) return;
+
+    if (!_formKey.currentState!.validate()) {
       return;
     }
-    final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
-    if (!ok) {
-      await Clipboard.setData(ClipboardData(text: url));
+
+    FocusScope.of(context).unfocus();
+
+    setState(() => _submitting = true);
+
+    try {
+      final response = await postToScript({
+        'type': 'help',
+        'name': _nameController.text.trim(),
+        'contact': _contactController.text.trim(),
+        'need': _selectedCategory,
+        'details': _detailsController.text.trim(),
+        'urgent': _urgent,
+      }).timeout(const Duration(seconds: 45));
+
       if (!mounted) return;
-      say(context, 'Could not open WhatsApp. Link copied to clipboard.');
+
+      final status = response['status']?.toString().toLowerCase();
+      final success = status == 'success' || response['ok'] == true;
+
+      if (success) {
+        _nameController.clear();
+        _contactController.clear();
+        _detailsController.clear();
+
+        setState(() {
+          _selectedCategory = 'Jobs & Employment';
+          _urgent = false;
+        });
+
+        _showSuccessDialog();
+      } else {
+        final message = response['message']?.toString() ??
+            response['error']?.toString() ??
+            'Your request could not be submitted. Please try again.';
+
+        _showMessage(message, error: true);
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      _showMessage(
+        'Unable to submit your request. Check your internet connection and try again.',
+        error: true,
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _submitting = false);
+      }
     }
   }
 
-  Future<void> _copyShareText(String text) async {
-    await Clipboard.setData(ClipboardData(text: text));
-    if (!mounted) return;
-    say(context, 'Trust card copied. Paste it in a WhatsApp group.');
+  void _showSuccessDialog() {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) {
+        return AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircleAvatar(
+                radius: 35,
+                backgroundColor: Color(0xFFE7F5EC),
+                child: Icon(
+                  Icons.check_circle,
+                  color: Colors.green,
+                  size: 45,
+                ),
+              ),
+              const SizedBox(height: 18),
+              const Text(
+                'Request Submitted!',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 21,
+                  fontWeight: FontWeight.bold,
+                  color: _blue,
+                ),
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                'Your request has been received. Our team can review it and follow up using the contact details you provided.',
+                textAlign: TextAlign.center,
+                style: TextStyle(height: 1.5),
+              ),
+              const SizedBox(height: 20),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _blue,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                  ),
+                  onPressed: () {
+                    Navigator.pop(dialogContext);
+                  },
+                  child: const Text('Continue'),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
   }
 
-  Future<void> _openRequestHelpSheet() async {
-    final result = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+  InputDecoration _inputDecoration({
+    required String label,
+    required String hint,
+    required IconData icon,
+  }) {
+    return InputDecoration(
+      labelText: label,
+      hintText: hint,
+      prefixIcon: Icon(icon, color: _blue),
+      filled: true,
+      fillColor: Colors.white,
+      contentPadding: const EdgeInsets.symmetric(
+        horizontal: 15,
+        vertical: 16,
       ),
-      builder: (_) => _RequestHelpSheet(
-        api: _api,
-        initialArea: _selectedArea,
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(13),
+        borderSide: const BorderSide(color: Color(0xFFE2E6EF)),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(13),
+        borderSide: const BorderSide(color: Color(0xFFE2E6EF)),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(13),
+        borderSide: const BorderSide(color: _blue, width: 1.5),
       ),
     );
-    if (result != null && mounted) {
-      say(context, result);
-    }
-  }
-
-  Future<void> _openProviderApplySheet() async {
-    final result = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (_) => _ProviderApplySheet(
-        api: _api,
-        initialArea: _selectedArea,
-      ),
-    );
-    if (result != null && mounted) {
-      say(context, result);
-    }
-  }
-
-  Future<void> _openReviewSheet(FindHelpProvider p) async {
-    final result = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (_) => _ReviewSheet(
-        api: _api,
-        provider: p,
-        defaultArea: p.area,
-      ),
-    );
-    if (result != null && mounted) {
-      say(context, result);
-      _loadProviders();
-    }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: kBg,
+      backgroundColor: _background,
       appBar: AppBar(
-        title: const Text('Graceway Find Help'),
-        backgroundColor: kFindHelpGreen,
+        backgroundColor: _blue,
         foregroundColor: Colors.white,
         elevation: 0,
-        actions: [
-          IconButton(
-            tooltip: 'Apply as Provider',
-            icon: const Icon(Icons.person_add_alt_1),
-            onPressed: _openProviderApplySheet,
+        title: const Text(
+          'Find Help',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+      ),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _buildHero(),
+              const SizedBox(height: 22),
+              _buildCategories(),
+              const SizedBox(height: 24),
+              _buildRequestForm(),
+              const SizedBox(height: 20),
+              _buildPrivacyNotice(),
+              const SizedBox(height: 24),
+            ],
           ),
-        ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _openRequestHelpSheet,
-        backgroundColor: kFindHelpGreen,
-        foregroundColor: Colors.white,
-        icon: const Icon(Icons.support_agent),
-        label: const Text('I Need Help'),
-      ),
-      body: Column(
-        children: [
-          _buildFilterHeader(),
-          Expanded(child: _buildBody()),
-        ],
+        ),
       ),
     );
   }
 
-  Widget _buildFilterHeader() {
+  Widget _buildHero() {
     return Container(
-      color: kFindHelpGreen,
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 14),
+      width: double.infinity,
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [_blue, Color(0xFF274A9A)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(20),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Padding(
-            padding: EdgeInsets.only(left: 4, bottom: 8),
-            child: Text(
-              'Select Area',
-              style: TextStyle(
-                color: Colors.white70,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
+          const Icon(
+            Icons.volunteer_activism_outlined,
+            color: _gold,
+            size: 38,
+          ),
+          const SizedBox(height: 14),
+          const Text(
+            'You don’t have to face everything alone.',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 22,
+              fontWeight: FontWeight.bold,
+              height: 1.3,
             ),
           ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: kAllowedAreas.map((area) {
-              return _FilterPill(
-                label: area,
-                selected: _selectedArea == area,
-                onTap: () {
-                  if (_selectedArea == area) return;
-                  setState(() => _selectedArea = area);
-                  _loadProviders();
-                },
-              );
-            }).toList(),
-          ),
-          const SizedBox(height: 12),
-          const Padding(
-            padding: EdgeInsets.only(left: 4, bottom: 8),
-            child: Text(
-              'Select Category',
-              style: TextStyle(
-                color: Colors.white70,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
+          const SizedBox(height: 9),
+          Text(
+            'Tell us what you need. Graceway Life Connect helps you submit your request so it can be reviewed and directed towards appropriate support.',
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.9),
+              height: 1.5,
+              fontSize: 13,
             ),
           ),
-          SizedBox(
-            height: 36,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: kCategories.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (_, i) {
-                final cat = kCategories[i];
-                return _FilterPill(
-                  label: cat,
-                  selected: _selectedCategory == cat,
-                  compact: true,
-                  onTap: () {
-                    if (_selectedCategory == cat) return;
-                    setState(() => _selectedCategory = cat);
-                    _loadProviders();
-                  },
-                );
-              },
+          const SizedBox(height: 13),
+          const Text(
+            'Healing for the broken. Grace for the journey.',
+            style: TextStyle(
+              color: _gold,
+              fontWeight: FontWeight.w600,
+              fontSize: 12,
             ),
           ),
         ],
@@ -469,714 +335,252 @@ class _FindHelpPageState extends State<FindHelpPage> {
     );
   }
 
-  Widget _buildBody() {
-    if (_loading) {
-      return const Center(
-        child: CircularProgressIndicator(color: kFindHelpGreen),
-      );
-    }
-
-    if (_error != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.wifi_off, size: 48, color: Colors.grey),
-              const SizedBox(height: 12),
-              Text(
-                'Could not load providers.\n$_error',
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.black54),
-              ),
-              const SizedBox(height: 16),
-              ElevatedButton.icon(
-                onPressed: _loadProviders,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: kFindHelpGreen,
-                  foregroundColor: Colors.white,
-                ),
-                icon: const Icon(Icons.refresh),
-                label: const Text('Retry'),
-              ),
-            ],
+  Widget _buildCategories() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'What kind of help do you need?',
+          style: TextStyle(
+            color: _blue,
+            fontSize: 18,
+            fontWeight: FontWeight.bold,
           ),
         ),
-      );
-    }
-
-    if (_providers.isEmpty) {
-      return RefreshIndicator(
-        onRefresh: _loadProviders,
-        color: kFindHelpGreen,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          children: const [
-            SizedBox(height: 120),
-            Icon(Icons.search_off, size: 56, color: Colors.grey),
-            SizedBox(height: 12),
-            Center(
-              child: Padding(
-                padding: EdgeInsets.symmetric(horizontal: 32),
-                child: Text(
-                  'No approved providers listed here yet.\nTry another category or tap "I Need Help".',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.black54),
-                ),
-              ),
-            ),
-          ],
+        const SizedBox(height: 5),
+        const Text(
+          'Choose the category that best describes your request.',
+          style: TextStyle(color: Colors.black54, fontSize: 13),
         ),
-      );
-    }
+        const SizedBox(height: 14),
+        ..._categories.map((category) {
+          final name = category['name'] as String;
+          final selected = _selectedCategory == name;
 
-    return RefreshIndicator(
-      onRefresh: _loadProviders,
-      color: kFindHelpGreen,
-      child: ListView.builder(
-        padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
-        itemCount: _providers.length,
-        itemBuilder: (_, i) {
-          final p = _providers[i];
-          return _ProviderCard(
-            provider: p,
-            onWhatsApp: () => _openWhatsApp(p.whatsappLink),
-            onShare: () => _copyShareText(p.shareText),
-            onReview: () => _openReviewSheet(p),
-          );
-        },
-      ),
-    );
-  }
-}
-
-/* =====================================================
-   CUSTOM FILTER PILL (HIGH CONTRAST)
-   ===================================================== */
-
-class _FilterPill extends StatelessWidget {
-  final String label;
-  final bool selected;
-  final bool compact;
-  final VoidCallback onTap;
-
-  const _FilterPill({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-    this.compact = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(10),
-        child: Container(
-          padding: EdgeInsets.symmetric(
-            horizontal: compact ? 12 : 14,
-            vertical: compact ? 6 : 9,
-          ),
-          decoration: BoxDecoration(
-            color: selected ? Colors.white : kFindHelpDarkGreen,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: selected ? Colors.white : Colors.white54,
-              width: 1,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (selected) ...[
-                const Icon(
-                  Icons.check,
-                  size: 15,
-                  color: kFindHelpGreen,
-                ),
-                const SizedBox(width: 4),
-              ],
-              Text(
-                label,
-                style: TextStyle(
-                  color: selected ? kFindHelpGreen : Colors.white,
-                  fontWeight: FontWeight.w700,
-                  fontSize: compact ? 12.5 : 13.5,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/* =====================================================
-   PROVIDER CARD
-   ===================================================== */
-
-class _ProviderCard extends StatelessWidget {
-  final FindHelpProvider provider;
-  final VoidCallback onWhatsApp;
-  final VoidCallback onShare;
-  final VoidCallback onReview;
-
-  const _ProviderCard({
-    required this.provider,
-    required this.onWhatsApp,
-    required this.onShare,
-    required this.onReview,
-  });
-
-  Color _trustColor() {
-    if (provider.trustScore >= 80) return kFindHelpGreen;
-    if (provider.trustScore >= 60) return const Color(0xFFF39C12);
-    return const Color(0xFFE67E22);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      elevation: 1,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    provider.name,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                      color: kBlue,
-                    ),
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 9),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: _submitting
+                  ? null
+                  : () {
+                      setState(() => _selectedCategory = name);
+                    },
+              child: Container(
+                padding: const EdgeInsets.all(13),
+                decoration: BoxDecoration(
+                  color: selected ? const Color(0xFFEAF0FF) : Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: selected ? _blue : const Color(0xFFE5E8EF),
+                    width: selected ? 1.5 : 1,
                   ),
                 ),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: _trustColor().withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Text(
-                    'Trust ${provider.trustScore}/100',
-                    style: TextStyle(
-                      color: _trustColor(),
-                      fontWeight: FontWeight.w700,
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '${provider.category} · ${provider.area}',
-              style: const TextStyle(
-                color: Colors.black54,
-                fontWeight: FontWeight.w600,
-                fontSize: 13,
-              ),
-            ),
-            if (provider.identityChecked)
-              const Padding(
-                padding: EdgeInsets.only(top: 6),
                 child: Row(
                   children: [
-                    Icon(Icons.verified, size: 16, color: kFindHelpGreen),
-                    SizedBox(width: 4),
-                    Text(
-                      'Identity Checked',
-                      style: TextStyle(
-                        color: kFindHelpGreen,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                    CircleAvatar(
+                      backgroundColor:
+                          selected ? _blue : const Color(0xFFF0F2F7),
+                      child: Icon(
+                        category['icon'] as IconData,
+                        color: selected ? Colors.white : _blue,
+                        size: 21,
                       ),
                     ),
-                  ],
-                ),
-              ),
-            if (provider.description.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  provider.description,
-                  style: const TextStyle(fontSize: 13.5, height: 1.35),
-                ),
-              ),
-            if (provider.address.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.location_on_outlined,
-                      size: 15,
-                      color: Colors.grey,
-                    ),
-                    const SizedBox(width: 4),
+                    const SizedBox(width: 12),
                     Expanded(
-                      child: Text(
-                        provider.address,
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          color: Colors.black54,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            name,
+                            style: TextStyle(
+                              color: _blue,
+                              fontWeight: selected
+                                  ? FontWeight.bold
+                                  : FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            category['description'] as String,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: Colors.black54,
+                            ),
+                          ),
+                        ],
                       ),
+                    ),
+                    Icon(
+                      selected
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_off,
+                      color: selected ? _blue : Colors.grey,
                     ),
                   ],
                 ),
               ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                if (provider.reviewsCount > 0)
-                  Text(
-                    '⭐ ${provider.averageRating.toStringAsFixed(1)} '
-                    '(${provider.reviewsCount} vouches)',
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  )
-                else
-                  const Text(
-                    'No vouches yet',
-                    style: TextStyle(fontSize: 12.5, color: Colors.black45),
-                  ),
-                if (provider.verifiedJobsCount > 0) ...[
-                  const SizedBox(width: 10),
-                  Text(
-                    '· ${provider.verifiedJobsCount} verified jobs',
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      color: Colors.black54,
-                    ),
-                  ),
-                ],
-              ],
             ),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                ElevatedButton.icon(
-                  onPressed: onWhatsApp,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF25D366),
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  icon: const Icon(Icons.chat, size: 18),
-                  label: const Text('WhatsApp'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: onShare,
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: kFindHelpGreen,
-                    side: const BorderSide(color: kFindHelpGreen),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  icon: const Icon(Icons.share, size: 16),
-                  label: const Text('Share'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: onReview,
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: kBlue,
-                    side: const BorderSide(color: Color(0xFFB0BEC5)),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  icon: const Icon(Icons.rate_review_outlined, size: 16),
-                  label: const Text('Vouch'),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
+          );
+        }),
+      ],
     );
   }
-}
 
-/* =====================================================
-   REQUEST HELP SHEET
-   ===================================================== */
-
-class _RequestHelpSheet extends StatefulWidget {
-  final FindHelpApi api;
-  final String initialArea;
-
-  const _RequestHelpSheet({
-    required this.api,
-    required this.initialArea,
-  });
-
-  @override
-  State<_RequestHelpSheet> createState() => _RequestHelpSheetState();
-}
-
-class _RequestHelpSheetState extends State<_RequestHelpSheet> {
-  final _nameCtrl = TextEditingController();
-  final _whatsappCtrl = TextEditingController();
-  final _descCtrl = TextEditingController();
-
-  String _area = 'Ikorodu';
-  String _category = 'Plumber';
-  String _urgency = 'Normal';
-  bool _submitting = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _area = kAllowedAreas.contains(widget.initialArea)
-        ? widget.initialArea
-        : 'Ikorodu';
-  }
-
-  @override
-  void dispose() {
-    _nameCtrl.dispose();
-    _whatsappCtrl.dispose();
-    _descCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    final name = _nameCtrl.text.trim();
-    final wa = _whatsappCtrl.text.trim();
-    final desc = _descCtrl.text.trim();
-
-    if (name.isEmpty || wa.isEmpty || desc.isEmpty) {
-      say(context, 'Please fill all fields.', error: true);
-      return;
-    }
-
-    setState(() => _submitting = true);
-
-    try {
-      final msg = await widget.api.createServiceRequest(
-        customerName: name,
-        whatsapp: wa,
-        area: _area,
-        category: _category,
-        description: desc,
-        urgency: _urgency,
-      );
-      if (!mounted) return;
-      Navigator.of(context).pop(msg);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _submitting = false);
-      say(context, '$e', error: true);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-
-    return Padding(
-      padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + bottomInset),
-      child: SingleChildScrollView(
+  Widget _buildRequestForm() {
+    return Container(
+      padding: const EdgeInsets.all(17),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFE7EAF1)),
+      ),
+      child: Form(
+        key: _formKey,
         child: Column(
-          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'I Need Help',
+              'Tell us what you need',
               style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
-                color: kBlue,
-              ),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Tell us what you need. We will match you with a verified provider.',
-              style: TextStyle(color: Colors.black54, fontSize: 13),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _nameCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Your Name',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _whatsappCtrl,
-              keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(
-                labelText: 'WhatsApp Number (e.g. 0803...)',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButtonFormField<String>(
-                    value: _area,
-                    decoration: const InputDecoration(
-                      labelText: 'Area',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: kAllowedAreas
-                        .map((a) => DropdownMenuItem(
-                              value: a,
-                              child: Text(a),
-                            ))
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setState(() => _area = v);
-                    },
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: DropdownButtonFormField<String>(
-                    value: _category,
-                    decoration: const InputDecoration(
-                      labelText: 'Category',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: kCategories
-                        .where((c) => c != 'All')
-                        .map((c) => DropdownMenuItem(
-                              value: c,
-                              child: Text(c, overflow: TextOverflow.ellipsis),
-                            ))
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setState(() => _category = v);
-                    },
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _descCtrl,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'Describe the job',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                const Text(
-                  'Urgency: ',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(width: 8),
-                ChoiceChip(
-                  label: const Text('Normal'),
-                  selected: _urgency == 'Normal',
-                  onSelected: (_) => setState(() => _urgency = 'Normal'),
-                ),
-                const SizedBox(width: 8),
-                ChoiceChip(
-                  label: const Text('Emergency'),
-                  selected: _urgency == 'Emergency',
-                  onSelected: (_) => setState(() => _urgency = 'Emergency'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: _submitting ? null : _submit,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: kFindHelpGreen,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                ),
-                child: _submitting
-                    ? const SizedBox(
-                        height: 18,
-                        width: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Text('Submit Request'),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/* =====================================================
-   REVIEW / VOUCH SHEET
-   ===================================================== */
-
-class _ReviewSheet extends StatefulWidget {
-  final FindHelpApi api;
-  final FindHelpProvider provider;
-  final String defaultArea;
-
-  const _ReviewSheet({
-    required this.api,
-    required this.provider,
-    required this.defaultArea,
-  });
-
-  @override
-  State<_ReviewSheet> createState() => _ReviewSheetState();
-}
-
-class _ReviewSheetState extends State<_ReviewSheet> {
-  final _nameCtrl = TextEditingController();
-  final _commentCtrl = TextEditingController();
-
-  int _rating = 5;
-  bool _verifiedJob = true;
-  bool _submitting = false;
-
-  @override
-  void dispose() {
-    _nameCtrl.dispose();
-    _commentCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    final name = _nameCtrl.text.trim();
-    if (name.isEmpty) {
-      say(context, 'Please enter your name.', error: true);
-      return;
-    }
-
-    setState(() => _submitting = true);
-
-    try {
-      final msg = await widget.api.submitReview(
-        providerId: widget.provider.providerId,
-        customerName: name,
-        customerArea: widget.defaultArea,
-        rating: _rating,
-        comment: _commentCtrl.text.trim(),
-        jobCategory: widget.provider.category,
-        verifiedJob: _verifiedJob,
-      );
-      if (!mounted) return;
-      Navigator.of(context).pop(msg);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _submitting = false);
-      say(context, '$e', error: true);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-
-    return Padding(
-      padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + bottomInset),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Vouch for ${widget.provider.name}',
-              style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
-                color: kBlue,
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _nameCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Your Name',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 14),
-            const Text(
-              'Rating',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-            Slider(
-              value: _rating.toDouble(),
-              min: 1,
-              max: 5,
-              divisions: 4,
-              label: '$_rating / 5',
-              activeColor: kFindHelpGreen,
-              onChanged: (v) => setState(() => _rating = v.round()),
-            ),
-            Text(
-              '$_rating star${_rating == 1 ? '' : 's'}',
-              style: const TextStyle(color: Colors.black54),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _commentCtrl,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'Short comment (optional)',
-                border: OutlineInputBorder(),
+                color: _blue,
+                fontSize: 19,
+                fontWeight: FontWeight.bold,
               ),
             ),
             const SizedBox(height: 6),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('I actually hired this provider'),
-              value: _verifiedJob,
-              activeColor: kFindHelpGreen,
-              onChanged: (v) => setState(() => _verifiedJob = v),
+            const Text(
+              'Provide accurate information so your request can be understood.',
+              style: TextStyle(color: Colors.black54, fontSize: 12),
             ),
+            const SizedBox(height: 20),
+
+            TextFormField(
+              controller: _nameController,
+              textCapitalization: TextCapitalization.words,
+              decoration: _inputDecoration(
+                label: 'Your name',
+                hint: 'Enter your full name',
+                icon: Icons.person_outline,
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Please enter your name.';
+                }
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 15),
+
+            TextFormField(
+              controller: _contactController,
+              keyboardType: TextInputType.emailAddress,
+              decoration: _inputDecoration(
+                label: 'Phone number or email',
+                hint: 'How can we contact you?',
+                icon: Icons.contact_phone_outlined,
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Please provide a contact detail.';
+                }
+                if (value.trim().length < 5) {
+                  return 'Please enter a valid contact detail.';
+                }
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 15),
+
+            TextFormField(
+              controller: _detailsController,
+              maxLines: 5,
+              minLines: 4,
+              maxLength: 1500,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: _inputDecoration(
+                label: 'Describe your request',
+                hint:
+                    'Explain what you need, your location if relevant, and how someone could help...',
+                icon: Icons.edit_note,
+              ),
+              validator: (value) {
+                if (value == null || value.trim().length < 15) {
+                  return 'Please provide at least 15 characters.';
+                }
+                return null;
+              },
+            ),
+
             const SizedBox(height: 8),
+
+            Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF8E9),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFEAD8A9)),
+              ),
+              child: CheckboxListTile(
+                value: _urgent,
+                activeColor: _blue,
+                onChanged: _submitting
+                    ? null
+                    : (value) {
+                        setState(() => _urgent = value ?? false);
+                      },
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text(
+                  'This request is urgent',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                    color: _blue,
+                  ),
+                ),
+                subtitle: const Text(
+                  'Select this only when the matter requires prompt attention.',
+                  style: TextStyle(fontSize: 11),
+                ),
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              ),
+            ),
+
+            const SizedBox(height: 20),
+
             SizedBox(
               width: double.infinity,
-              child: ElevatedButton(
-                onPressed: _submitting ? null : _submit,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: kFindHelpGreen,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                ),
-                child: _submitting
+              child: ElevatedButton.icon(
+                onPressed: _submitting ? null : _submitRequest,
+                icon: _submitting
                     ? const SizedBox(
-                        height: 18,
-                        width: 18,
+                        height: 19,
+                        width: 19,
                         child: CircularProgressIndicator(
-                          strokeWidth: 2,
                           color: Colors.white,
+                          strokeWidth: 2,
                         ),
                       )
-                    : const Text('Submit Vouch'),
+                    : const Icon(Icons.send_rounded),
+                label: Text(
+                  _submitting ? 'Submitting request...' : 'Submit My Request',
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _blue,
+                  foregroundColor: Colors.white,
+                  disabledBackgroundColor: Colors.blueGrey,
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(13),
+                  ),
+                  textStyle: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                  ),
+                ),
               ),
             ),
           ],
@@ -1184,236 +588,30 @@ class _ReviewSheetState extends State<_ReviewSheet> {
       ),
     );
   }
-}
 
-/* =====================================================
-   PROVIDER APPLICATION SHEET
-   ===================================================== */
-
-class _ProviderApplySheet extends StatefulWidget {
-  final FindHelpApi api;
-  final String initialArea;
-
-  const _ProviderApplySheet({
-    required this.api,
-    required this.initialArea,
-  });
-
-  @override
-  State<_ProviderApplySheet> createState() => _ProviderApplySheetState();
-}
-
-class _ProviderApplySheetState extends State<_ProviderApplySheet> {
-  final _nameCtrl = TextEditingController();
-  final _whatsappCtrl = TextEditingController();
-  final _addressCtrl = TextEditingController();
-  final _descCtrl = TextEditingController();
-  final _identityCtrl = TextEditingController();
-  final _guarantorCtrl = TextEditingController();
-
-  String _area = 'Ikorodu';
-  String _category = 'Plumber';
-  bool _submitting = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _area = kAllowedAreas.contains(widget.initialArea)
-        ? widget.initialArea
-        : 'Ikorodu';
-  }
-
-  @override
-  void dispose() {
-    _nameCtrl.dispose();
-    _whatsappCtrl.dispose();
-    _addressCtrl.dispose();
-    _descCtrl.dispose();
-    _identityCtrl.dispose();
-    _guarantorCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    final name = _nameCtrl.text.trim();
-    final wa = _whatsappCtrl.text.trim();
-    final address = _addressCtrl.text.trim();
-    final desc = _descCtrl.text.trim();
-    final identity = _identityCtrl.text.trim();
-    final guarantor = _guarantorCtrl.text.trim();
-
-    if (name.isEmpty ||
-        wa.isEmpty ||
-        address.isEmpty ||
-        desc.isEmpty ||
-        identity.isEmpty) {
-      say(context, 'Please fill all required fields.', error: true);
-      return;
-    }
-
-    setState(() => _submitting = true);
-
-    try {
-      final msg = await widget.api.submitProviderApplication(
-        name: name,
-        category: _category,
-        area: _area,
-        address: address,
-        description: desc,
-        whatsapp: wa,
-        identityDetails: identity,
-        guarantorDetails: guarantor,
-      );
-      if (!mounted) return;
-      Navigator.of(context).pop(msg);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _submitting = false);
-      say(context, '$e', error: true);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-
-    return Padding(
-      padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + bottomInset),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Apply as a Provider',
+  Widget _buildPrivacyNotice() {
+    return Container(
+      padding: const EdgeInsets.all(15),
+      decoration: BoxDecoration(
+        color: const Color(0xFFEAF0FF),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: const Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.shield_outlined, color: _blue, size: 25),
+          SizedBox(width: 11),
+          Expanded(
+            child: Text(
+              'Your contact details should only be accessible to authorised team members handling your request. Do not include passwords, bank PINs or other sensitive information. Graceway is not an emergency response service.',
               style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
-                color: kBlue,
+                color: _blue,
+                fontSize: 11,
+                height: 1.5,
               ),
             ),
-            const SizedBox(height: 4),
-            const Text(
-              'Submit your details for verification. Approved providers appear in search.',
-              style: TextStyle(color: Colors.black54, fontSize: 13),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _nameCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Full Name / Business Name',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _whatsappCtrl,
-              keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(
-                labelText: 'WhatsApp Number (e.g. 0803...)',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButtonFormField<String>(
-                    value: _area,
-                    decoration: const InputDecoration(
-                      labelText: 'Area',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: kAllowedAreas
-                        .map((a) => DropdownMenuItem(
-                              value: a,
-                              child: Text(a),
-                            ))
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setState(() => _area = v);
-                    },
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: DropdownButtonFormField<String>(
-                    value: _category,
-                    decoration: const InputDecoration(
-                      labelText: 'Category',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: kCategories
-                        .where((c) => c != 'All')
-                        .map((c) => DropdownMenuItem(
-                              value: c,
-                              child: Text(c, overflow: TextOverflow.ellipsis),
-                            ))
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setState(() => _category = v);
-                    },
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _addressCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Address / Service Area',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _descCtrl,
-              maxLines: 2,
-              decoration: const InputDecoration(
-                labelText: 'Services Offered',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _identityCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Identity Details (NIN / ID type & number)',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _guarantorCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Guarantor Details (Optional)',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 14),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: _submitting ? null : _submit,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: kFindHelpGreen,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                ),
-                child: _submitting
-                    ? const SizedBox(
-                        height: 18,
-                        width: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Text('Submit Application'),
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
