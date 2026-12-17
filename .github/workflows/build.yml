@@ -16,10 +16,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BUILD_TOOLS_VERSION: '33.0.1'
-  COMPILE_SDK_VERSION: '33'
+  BUILD_TOOLS_VERSION: '36.0.0'
+  COMPILE_SDK_VERSION: '36'
   MIN_SDK_VERSION: '23'
-  NDK_VERSION: '28.2.13676358'
+  NDK_VERSION: '27.0.12077973'
   FLUTTER_VERSION: '3.29.3'
   CI: 'true'
   TERM: 'dumb'
@@ -44,7 +44,6 @@ jobs:
           java-version: '17'
 
       # 3. Flutter 3.29.3
-      # Supports the SurfaceProducer callbacks required by flutter_webrtc.
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -60,9 +59,12 @@ jobs:
           accept-android-sdk-licenses: false
           log-accepted-android-sdk-licenses: false
 
-      # 5. Install Android SDK platforms and build tools
+      # 5. Install Android SDK components
       - name: Install Android SDK components
+        shell: bash
         run: |
+          set -e
+
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           echo "Android SDK root: $SDK_ROOT"
 
@@ -80,7 +82,9 @@ jobs:
             "platform-tools" \
             "platforms;android-31" \
             "platforms;android-33" \
-            "build-tools;33.0.1"
+            "platforms;android-36" \
+            "build-tools;33.0.1" \
+            "build-tools;36.0.0"
 
           echo "--- Installed Android packages ---"
           "$CT_BIN" --list_installed
@@ -90,7 +94,8 @@ jobs:
           for PACKAGE in \
             "platforms;android-31" \
             "platforms;android-33" \
-            "build-tools;33.0.1"
+            "platforms;android-36" \
+            "build-tools;36.0.0"
           do
             if ! echo "$INSTALLED" | grep -qF "$PACKAGE"; then
               echo "ERROR: Missing required package: $PACKAGE"
@@ -162,34 +167,39 @@ jobs:
         timeout-minutes: 10
         run: |
           flutter pub get
+
           echo "--- Resolved WebRTC dependency ---"
           flutter pub deps | grep -i flutter_webrtc || true
+
+          echo "--- Resolved LiveKit dependency ---"
+          flutter pub deps | grep -i livekit_client || true
 
       # 12. Verify Android SDK requirements
       - name: Verify Android SDK requirements
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
 
-          echo "Checking Android SDK platforms..."
-
-          for SDK in 31 33; do
+          for SDK in 31 33 36; do
             if [ ! -d "$SDK_ROOT/platforms/android-$SDK" ]; then
               echo "ERROR: Android SDK $SDK is missing."
               exit 1
             fi
-            echo "Found Android SDK $SDK"
+            echo "Verified Android SDK $SDK"
           done
 
-          if [ ! -d "$SDK_ROOT/build-tools/33.0.1" ]; then
-            echo "ERROR: Android build tools 33.0.1 missing."
+          if [ ! -d "$SDK_ROOT/build-tools/36.0.0" ]; then
+            echo "ERROR: Android build tools 36.0.0 missing."
             exit 1
           fi
 
-          echo "All required SDK components verified."
+          echo "Android SDK requirements verified."
 
       # 13. Install Android NDK
       - name: Install Android NDK
+        shell: bash
         run: |
+          set -e
+
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
 
           CT_BIN=$(find "$SDK_ROOT/cmdline-tools" \
@@ -200,6 +210,8 @@ jobs:
             exit 1
           fi
 
+          yes | "$CT_BIN" --licenses || true
+
           echo "Installing NDK $NDK_VERSION"
 
           "$CT_BIN" --install "ndk;$NDK_VERSION"
@@ -209,59 +221,124 @@ jobs:
             exit 1
           fi
 
-          echo "NDK installation verified."
+          echo "NDK $NDK_VERSION installed successfully."
 
-      # 14. Configure Android NDK
-      - name: Configure Android NDK
+      # 14. Configure Android SDK and NDK
+      - name: Configure Android SDK and NDK
+        shell: bash
         run: |
+          set -e
+
           python3 - <<'PY'
+          import os
           import re
           from pathlib import Path
 
-          version = "28.2.13676358"
+          ndk = os.environ["NDK_VERSION"]
+          sdk = os.environ["COMPILE_SDK_VERSION"]
 
-          files = [
+          candidates = [
               Path("android/app/build.gradle.kts"),
               Path("android/app/build.gradle"),
           ]
 
-          found = False
+          gradle_file = next(
+              (p for p in candidates if p.exists()),
+              None
+          )
 
-          for path in files:
-              if not path.exists():
-                  continue
-
-              found = True
-              content = path.read_text(encoding="utf-8")
-
-              if re.search(r'ndkVersion\s*[= ]', content):
-                  print(f"NDK version already configured in {path}")
-                  continue
-
-              if path.suffix == ".kts":
-                  pattern = r'(?m)^(\s*android\s*\{)'
-                  replacement = (
-                      r'\1\n    ndkVersion = "' + version + '"'
-                  )
-              else:
-                  pattern = r'(?m)^(\s*android\s*\{)'
-                  replacement = (
-                      r'\1\n    ndkVersion "' + version + '"'
-                  )
-
-              updated, count = re.subn(
-                  pattern, replacement, content, count=1
+          if gradle_file is None:
+              raise SystemExit(
+                  "ERROR: Android app Gradle file not found."
               )
 
-              if count:
-                  path.write_text(updated, encoding="utf-8")
-                  print(f"Configured NDK in {path}")
-              else:
-                  print(f"WARNING: android block not found in {path}")
+          content = gradle_file.read_text(encoding="utf-8")
+          is_kts = gradle_file.suffix == ".kts"
 
-          if not found:
-              raise SystemExit("ERROR: Android Gradle file not found.")
+          android_match = re.search(
+              r"(?m)^(\s*)android\s*\{",
+              content
+          )
+
+          if not android_match:
+              raise SystemExit(
+                  "ERROR: Could not find android { block."
+              )
+
+          indent = android_match.group(1) + "    "
+
+          if is_kts:
+              settings = {
+                  "compileSdk": f"compileSdk = {sdk}",
+                  "ndkVersion": f'ndkVersion = "{ndk}"',
+              }
+
+              patterns = {
+                  "compileSdk": r"(?m)^\s*compileSdk\s*=.*$",
+                  "ndkVersion": r"(?m)^\s*ndkVersion\s*=.*$",
+              }
+          else:
+              settings = {
+                  "compileSdk": f"compileSdk {sdk}",
+                  "ndkVersion": f'ndkVersion "{ndk}"',
+              }
+
+              patterns = {
+                  "compileSdk": r"(?m)^\s*compileSdk\s+.*$",
+                  "ndkVersion": r"(?m)^\s*ndkVersion\s+.*$",
+              }
+
+          insertions = []
+
+          for key, replacement in settings.items():
+              pattern = patterns[key]
+
+              if re.search(pattern, content):
+                  content, count = re.subn(
+                      pattern,
+                      indent + replacement,
+                      content,
+                      count=1
+                  )
+
+                  if count != 1:
+                      raise SystemExit(
+                          f"ERROR: Could not update {key}."
+                      )
+              else:
+                  insertions.append(indent + replacement)
+
+          if insertions:
+              position = android_match.end()
+
+              content = (
+                  content[:position]
+                  + "\n"
+                  + "\n".join(insertions)
+                  + content[position:]
+              )
+
+          gradle_file.write_text(content, encoding="utf-8")
+
+          print(f"Configured: {gradle_file}")
+          print(f"compileSdk = {sdk}")
+          print(f"ndkVersion = {ndk}")
+
+          check = gradle_file.read_text(encoding="utf-8")
+
+          if is_kts:
+              assert f"compileSdk = {sdk}" in check
+              assert f'ndkVersion = "{ndk}"' in check
+          else:
+              assert f"compileSdk {sdk}" in check
+              assert f'ndkVersion "{ndk}"' in check
+
+          print("Android SDK and NDK configuration verified.")
           PY
+
+          echo "--- Final Android configuration ---"
+          grep -nE 'compileSdk|ndkVersion' \
+            android/app/build.gradle* || true
 
       # 15. Configure minSdkVersion
       - name: Configure minSdkVersion
@@ -327,42 +404,29 @@ jobs:
 
               match = re.search(pattern, section)
 
+              replacement = (
+                  f"minSdk = {MIN_SDK}"
+                  if is_kts else
+                  f"minSdkVersion {MIN_SDK}"
+              )
+
               if match:
-                  value = match.group(2).strip()
-
-                  if value.isdigit() and int(value) >= MIN_SDK:
-                      print(f"minSdk already sufficient in {path}")
-                      continue
-
-                  if "flutter.minSdkVersion" in value:
-                      print(f"Using Flutter minSdk setting in {path}")
-                      continue
-
-                  replacement = (
-                      f'minSdk = {MIN_SDK}'
-                      if is_kts else
-                      f'minSdkVersion {MIN_SDK}'
-                  )
-
-                  new_line = match.group(1) + replacement
-
                   section = (
-                      section[:match.start()] +
-                      new_line +
-                      section[match.end():]
+                      section[:match.start()]
+                      + match.group(1) + replacement
+                      + section[match.end():]
                   )
-
               else:
                   brace = section.find("{")
+
                   insertion = (
-                      f"\n        minSdk = {MIN_SDK}\n"
-                      if is_kts else
-                      f"\n        minSdkVersion {MIN_SDK}\n"
+                      f"\n        {replacement}\n"
                   )
+
                   section = (
-                      section[:brace + 1] +
-                      insertion +
-                      section[brace + 1:]
+                      section[:brace + 1]
+                      + insertion
+                      + section[brace + 1:]
                   )
 
               content = content[:start] + section + content[end:]
@@ -371,7 +435,9 @@ jobs:
               print(f"Configured minSdk {MIN_SDK} in {path}")
 
           if not found:
-              raise SystemExit("ERROR: Android Gradle file not found.")
+              raise SystemExit(
+                  "ERROR: Android Gradle file not found."
+              )
           PY
 
       # 16. Configure Android permissions
@@ -404,6 +470,7 @@ jobs:
 
           for permission in permissions:
               marker = f'android:name="{permission}"'
+
               if marker not in content:
                   additions.append(
                       f'    <uses-permission android:name="{permission}" />'
@@ -421,6 +488,7 @@ jobs:
               "android.hardware.camera.autofocus"
           ]:
               marker = f'android:name="{feature}"'
+
               if marker not in content:
                   additions.append(
                       f'    <uses-feature android:name="{feature}" '
