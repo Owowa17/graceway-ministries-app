@@ -16,6 +16,12 @@ concurrency:
   group: graceway-apk-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Pinned so a version bump doesn't silently change what gets installed.
+  BUILD_TOOLS_VERSION: '33.0.1'
+  COMPILE_SDK_VERSION: '33'
+  NDK_FALLBACK_VERSION: '28.2.13676358'
+
 jobs:
   build:
     name: Build Android APK
@@ -34,7 +40,7 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # 3. Flutter — pinned version, SHA-pinned action
+      # 3. Flutter — pinned version
       - name: Setup Flutter
         uses: subosito/flutter-action@v2   # pin to commit SHA in production
         with:
@@ -42,17 +48,43 @@ jobs:
           channel: stable
           cache: true
 
-      # 4. Android SDK + licenses
+      # 4. Android SDK — pre-install everything Gradle will need.
+      #    This is the fix for the cancelled run: without these, Gradle
+      #    tries to download Build-Tools during assembleRelease and hangs.
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4  # pin to commit SHA in production
         with:
-          packages: 'platform-tools'
+          packages: |
+            platform-tools
+            platforms;android-${{ env.COMPILE_SDK_VERSION }}
+            build-tools;${{ env.BUILD_TOOLS_VERSION }}
 
-      - name: Ensure cmdline-tools on PATH and accept licenses
+      - name: Accept Android licenses and verify SDK
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT"
+          # cmdline-tools may not be on PATH yet — add it explicitly.
+          if [ -d "$SDK_ROOT/cmdline-tools/latest/bin" ]; then
+            echo "$SDK_ROOT/cmdline-tools/latest/bin" >> $GITHUB_PATH
+            export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$PATH"
+          fi
+          command -v sdkmanager || {
+            echo "ERROR: sdkmanager not found on PATH"
+            ls -R "$SDK_ROOT/cmdline-tools" 2>/dev/null || true
+            exit 1
+          }
           yes | sdkmanager --licenses || true
+          echo "--- Installed packages ---"
+          sdkmanager --list_installed | tee sdk-installed.txt
+          # Fail fast if the two critical packages are missing.
+          grep -q "build-tools;${BUILD_TOOLS_VERSION}" sdk-installed.txt || {
+            echo "ERROR: build-tools ${BUILD_TOOLS_VERSION} not installed"
+            exit 1
+          }
+          grep -q "platforms;android-${COMPILE_SDK_VERSION}" sdk-installed.txt || {
+            echo "ERROR: platforms;android-${COMPILE_SDK_VERSION} not installed"
+            exit 1
+          }
 
       # 5. Caches
       - name: Cache Gradle dependencies
@@ -86,7 +118,7 @@ jobs:
       - name: Flutter doctor
         run: flutter doctor -v
 
-      # 7. Generate Android platform if missing
+      # 7. Generate Android platform if missing (BEFORE NDK detection)
       - name: Generate missing Android platform
         run: |
           if [ ! -d android ]; then
@@ -97,12 +129,15 @@ jobs:
             echo "Existing Android project preserved."
           fi
 
-      # 8. Install NDK required by project (let template choose)
+      # 8. Install NDK required by the project
+      #    Now that android/ exists, detect the template's ndkVersion first.
       - name: Install Android NDK
         run: |
-          NDK_VERSION=$(grep -oP 'ndkVersion\s*[=]?\s*"\K[0-9.]+' android/app/build.gradle* 2>/dev/null | head -n1 || true)
+          NDK_VERSION=$(grep -rhoP 'ndkVersion\s*[=]?\s*"\K[0-9.]+' \
+            android/app/build.gradle* android/build.gradle* 2>/dev/null \
+            | head -n1 || true)
           if [ -z "$NDK_VERSION" ]; then
-            NDK_VERSION="28.2.13676358"
+            NDK_VERSION="${NDK_FALLBACK_VERSION}"
           fi
           echo "Installing NDK $NDK_VERSION"
           sdkmanager --install "ndk;$NDK_VERSION"
@@ -115,25 +150,35 @@ jobs:
           from pathlib import Path
 
           version = "28.2.13676358"
-          # If template already sets an NDK, keep it — only patch if absent.
-          files = [Path("android/app/build.gradle.kts"), Path("android/app/build.gradle")]
+          files = [
+              Path("android/app/build.gradle.kts"),
+              Path("android/app/build.gradle"),
+          ]
+          patched = False
           for path in files:
               if not path.exists():
                   continue
               content = path.read_text(encoding="utf-8")
               if "ndkVersion" in content:
                   print(f"NDK already set in {path} — skipping")
+                  patched = True
                   continue
               if path.suffix == ".kts":
-                  content = re.sub(r'(?m)^(\s*android\s*\{)',
-                                   r'\1\n    ndkVersion = "' + version + '"',
-                                   content, count=1)
+                  content, n = re.subn(
+                      r'(?m)^(\s*android\s*\{)',
+                      r'\1\n    ndkVersion = "' + version + '"',
+                      content, count=1)
               else:
-                  content = re.sub(r'(?m)^(\s*android\s*\{)',
-                                   r'\1\n    ndkVersion "' + version + '"',
-                                   content, count=1)
-              path.write_text(content, encoding="utf-8")
-              print(f"NDK configured in {path}")
+                  content, n = re.subn(
+                      r'(?m)^(\s*android\s*\{)',
+                      r'\1\n    ndkVersion "' + version + '"',
+                      content, count=1)
+              if n:
+                  path.write_text(content, encoding="utf-8")
+                  print(f"NDK configured in {path}")
+                  patched = True
+          if not patched:
+              print("WARNING: Could not locate android { } block to set ndkVersion")
           PY
 
       # 10. Android manifest permissions (idempotent)
@@ -204,7 +249,7 @@ jobs:
           print("Android permissions configured.")
           PY
 
-      # 11. Get deps (with timeout)
+      # 11. Get Flutter deps
       - name: Get Flutter dependencies
         timeout-minutes: 5
         run: flutter pub get
@@ -226,11 +271,25 @@ jobs:
             --no-fatal-infos \
             --no-fatal-warnings
 
-      # 14. Build APK — rely on Gradle retry, no mirror rewrite
+      # 14. Build APK.
+      #     Pass ANDROID_SDK_ROOT explicitly and disable Gradle's auto-SDK
+      #     download so a missing package fails fast with a clear message
+      #     rather than hanging until timeout.
       - name: Build Graceway Release APK
         env:
-          GRADLE_OPTS: "-Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=5000 -Dorg.gradle.daemon=false"
+          GRADLE_OPTS: >-
+            -Dorg.gradle.internal.repository.max.tentatives=6
+            -Dorg.gradle.internal.repository.initial.backoff=5000
+            -Dorg.gradle.daemon=false
         run: |
+          # Tell Gradle not to auto-download SDK components. If a component
+          # is missing, it should fail immediately, not hang on dl.google.com.
+          export ANDROID_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          cat >> android/gradle.properties <<EOF
+
+          # Added by CI: do not auto-download SDK components
+          android.builder.sdkDownload=false
+          EOF
           flutter build apk --release \
             --obfuscate \
             --split-debug-info=build/symbols
@@ -241,6 +300,7 @@ jobs:
           APK="build/app/outputs/flutter-apk/app-release.apk"
           if [ ! -f "$APK" ]; then
             echo "ERROR: APK file was not generated."
+            ls -la build/app/outputs/flutter-apk/ 2>/dev/null || true
             exit 1
           fi
           VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: *//' | tr -d '\r')
