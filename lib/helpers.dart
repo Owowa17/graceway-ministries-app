@@ -5,6 +5,16 @@ import 'package:http/http.dart' as http;
 
 // =====================================================
 // GRACEWAY & HEALING MINISTRIES - SHARED CONFIGURATION
+//
+// SECURITY NOTE:
+// kScriptUrl is compiled into every APK and is publicly
+// extractable. All abuse protection (rate limiting, auth,
+// schema validation) MUST live server-side. See
+// worker/README.md and the Apps Script doPost() handler.
+//
+// The Apps Script deployment MUST verify a shared secret on
+// every request. Do NOT add an unauthenticated read path
+// (e.g. action=list) — anyone with the URL can dump your sheet.
 // =====================================================
 
 const String kScriptUrl =
@@ -14,53 +24,77 @@ const Color kBlue = Color(0xFF14307A);
 const Color kGold = Color(0xFFC9A24B);
 const Color kBg = Color(0xFFF7F8FC);
 const Color kRed = Color(0xFFB3261E);
+const Color kGreen = Color(0xFF1B7F3B);
 
 // =====================================================
 // GOOGLE APPS SCRIPT POST HELPER
+//
+// Sends form-urlencoded. The Apps Script doPost(e) MUST read
+// values from e.parameter (not e.postData.contents JSON).
+// If you switch to JSON encoding, change Content-Type to
+// application/json and update the Apps Script parser.
 // =====================================================
 
 Future<Map<String, dynamic>> postToScript(
-  Map<String, dynamic> body,
-) async {
-  try {
-    final uri = Uri.parse(kScriptUrl);
+  Map<String, dynamic> body, {
+  Duration timeout = const Duration(seconds: 20),
+  int maxAttempts = 2,
+}) async {
+  Exception? lastError;
 
-    final stringBody = body.map(
-      (key, value) => MapEntry(key, value?.toString() ?? ''),
-    );
+  for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      final uri = Uri.parse(kScriptUrl);
 
-    final response = await http
-        .post(
-          uri,
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-          },
-          body: stringBody,
-        )
-        .timeout(const Duration(seconds: 45));
-
-    if (response.statusCode < 200 || response.statusCode >= 400) {
-      throw Exception(
-        'Server returned HTTP ${response.statusCode}',
+      final stringBody = body.map(
+        (key, value) => MapEntry(key, value?.toString() ?? ''),
       );
+
+      final response = await http
+          .post(
+            uri,
+            headers: const {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              'Accept': 'application/json',
+            },
+            body: stringBody,
+          )
+          .timeout(timeout);
+
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw Exception('Server returned HTTP ${response.statusCode}');
+      }
+
+      final responseBody = response.body.trim();
+
+      if (responseBody.isEmpty) {
+        throw Exception('The server returned an empty response.');
+      }
+
+      Map<String, dynamic> decoded;
+      try {
+        final raw = jsonDecode(responseBody);
+        if (raw is! Map) {
+          throw const FormatException('not a JSON object');
+        }
+        decoded = Map<String, dynamic>.from(raw);
+      } on FormatException catch (e) {
+        final preview = responseBody.length > 200
+            ? '${responseBody.substring(0, 200)}…'
+            : responseBody;
+        throw Exception('Invalid server response: $e — $preview');
+      }
+
+      return decoded;
+    } catch (e) {
+      lastError = e is Exception ? e : Exception(e.toString());
+      if (attempt < maxAttempts) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
     }
-
-    final responseBody = response.body.trim();
-
-    if (responseBody.isEmpty) {
-      throw Exception('The server returned an empty response.');
-    }
-
-    final decoded = jsonDecode(responseBody);
-
-    if (decoded is! Map) {
-      throw Exception('Invalid server response format.');
-    }
-
-    return Map<String, dynamic>.from(decoded);
-  } catch (e) {
-    throw Exception('Graceway server error: $e');
   }
+
+  throw Exception('Graceway server error: $lastError');
 }
 
 // =====================================================
@@ -71,11 +105,14 @@ void say(
   BuildContext context,
   String message, {
   bool error = false,
+  bool success = false,
 }) {
-  ScaffoldMessenger.of(context).showSnackBar(
+  final messenger = ScaffoldMessenger.of(context);
+  messenger.clearSnackBars();
+  messenger.showSnackBar(
     SnackBar(
       content: Text(message),
-      backgroundColor: error ? kRed : kBlue,
+      backgroundColor: error ? kRed : (success ? kGreen : kBlue),
       behavior: SnackBarBehavior.floating,
     ),
   );
@@ -116,12 +153,14 @@ class SectionCard extends StatelessWidget {
   final String title;
   final Widget child;
   final Widget? trailing;
+  final EdgeInsetsGeometry margin;
 
   const SectionCard({
     super.key,
     required this.title,
     required this.child,
     this.trailing,
+    this.margin = const EdgeInsets.symmetric(vertical: 8),
   });
 
   @override
@@ -129,7 +168,7 @@ class SectionCard extends StatelessWidget {
     return Card(
       color: Colors.white,
       elevation: 1,
-      margin: const EdgeInsets.symmetric(vertical: 8),
+      margin: margin,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
       ),
@@ -143,6 +182,8 @@ class SectionCard extends StatelessWidget {
                 Expanded(
                   child: Text(
                     title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontSize: 17,
                       fontWeight: FontWeight.bold,
