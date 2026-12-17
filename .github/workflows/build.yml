@@ -15,9 +15,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # App-level defaults. Plugin-required platforms/build-tools are discovered
-  # dynamically after `flutter pub get` — see the "Detect and install
-  # plugin-required SDK components" step.
   BUILD_TOOLS_VERSION: '33.0.1'
   COMPILE_SDK_VERSION: '33'
   NDK_FALLBACK_VERSION: '28.2.13676358'
@@ -145,9 +142,7 @@ jobs:
         timeout-minutes: 5
         run: flutter pub get
 
-      # 10. DETECT + INSTALL every platform / build-tools version any plugin
-      #     declares. This is the fix for `android-31 not found` and any future
-      #     variant (android-32, android-34, build-tools;31.0.0, etc.).
+      # 10. DETECT + INSTALL every platform / build-tools version any plugin declares
       - name: Detect and install plugin-required SDK components
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
@@ -160,8 +155,6 @@ jobs:
 
           echo "Scanning Gradle files for required compileSdk / buildTools versions…"
 
-          # Search all plugin gradle files (published under pub-cache) plus
-          # the app's own gradle files, plus any nested sub-project modules.
           GRADLE_GLOBS=(
             "$HOME/.pub-cache/hosted/pub.dev/*/android/build.gradle"
             "$HOME/.pub-cache/hosted/pub.dev/*/android/build.gradle.kts"
@@ -173,13 +166,10 @@ jobs:
             "android/app/build.gradle.kts"
           )
 
-          # Collect all compileSdkVersion / compileSdk values (Groovy + Kotlin DSL)
           COMPILE_SDKS=$(
             grep -rhoP 'compileSdk(?:Version)?\s*[=]?\s*\K[0-9]+' \
               "${GRADLE_GLOBS[@]}" 2>/dev/null | sort -u || true
           )
-
-          # Collect all buildToolsVersion values
           BUILD_TOOLS=$(
             grep -rhoP 'buildToolsVersion\s*[=]?\s*"?\K[0-9][0-9.]*' \
               "${GRADLE_GLOBS[@]}" 2>/dev/null | sort -u || true
@@ -188,7 +178,6 @@ jobs:
           echo "Required compileSdk versions: ${COMPILE_SDKS:-none}"
           echo "Required build-tools versions: ${BUILD_TOOLS:-none}"
 
-          # Build the install list, skipping anything already installed
           INSTALL_LIST=""
           INSTALLED=$("$CT_BIN" --list_installed 2>/dev/null || true)
 
@@ -202,23 +191,16 @@ jobs:
             INSTALL_LIST="$INSTALL_LIST $pkg"
           }
 
-          # Always ensure the app's baseline platform and build-tools are present
           add_pkg "platforms;android-${COMPILE_SDK_VERSION}"
           add_pkg "build-tools;${BUILD_TOOLS_VERSION}"
 
-          # Add any plugin-required compileSdk platforms
           for sdk in $COMPILE_SDKS; do
-            case "$sdk" in
-              ''|*[!0-9]*) continue ;;
-            esac
+            case "$sdk" in ''|*[!0-9]*) continue ;; esac
             add_pkg "platforms;android-$sdk"
           done
 
-          # Add any plugin-required build-tools
           for bt in $BUILD_TOOLS; do
-            case "$bt" in
-              ''|*[!0-9.]*) continue ;;
-            esac
+            case "$bt" in ''|*[!0-9.]*) continue ;; esac
             add_pkg "build-tools;$bt"
           done
 
@@ -229,22 +211,17 @@ jobs:
             echo "All required SDK components already installed."
           fi
 
-          # Final verification: every required platform must now be installed
           FINAL=$("$CT_BIN" --list_installed 2>/dev/null || true)
           MISSING=0
           for sdk in $COMPILE_SDKS; do
-            case "$sdk" in
-              ''|*[!0-9]*) continue ;;
-            esac
+            case "$sdk" in ''|*[!0-9]*) continue ;; esac
             if ! echo "$FINAL" | grep -qF "platforms;android-$sdk"; then
               echo "ERROR: platforms;android-$sdk still missing"
               MISSING=1
             fi
           done
           for bt in $BUILD_TOOLS; do
-            case "$bt" in
-              ''|*[!0-9.]*) continue ;;
-            esac
+            case "$bt" in ''|*[!0-9.]*) continue ;; esac
             if ! echo "$FINAL" | grep -qF "build-tools;$bt"; then
               echo "ERROR: build-tools;$bt still missing"
               MISSING=1
@@ -252,7 +229,7 @@ jobs:
           done
           [ "$MISSING" = "0" ] || exit 1
 
-      # 11. Install NDK required by project (detected from build.gradle)
+      # 11. Install NDK required by project
       - name: Install Android NDK
         run: |
           NDK_VERSION=$(grep -rhoP 'ndkVersion\s*[=]?\s*"\K[0-9.]+' \
@@ -272,10 +249,7 @@ jobs:
           from pathlib import Path
 
           version = "28.2.13676358"
-          files = [
-              Path("android/app/build.gradle.kts"),
-              Path("android/app/build.gradle"),
-          ]
+          files = [Path("android/app/build.gradle.kts"), Path("android/app/build.gradle")]
           patched = False
           for path in files:
               if not path.exists():
@@ -286,15 +260,11 @@ jobs:
                   patched = True
                   continue
               if path.suffix == ".kts":
-                  content, n = re.subn(
-                      r'(?m)^(\s*android\s*\{)',
-                      r'\1\n    ndkVersion = "' + version + '"',
-                      content, count=1)
+                  content, n = re.subn(r'(?m)^(\s*android\s*\{)',
+                                       r'\1\n    ndkVersion = "' + version + '"', content, count=1)
               else:
-                  content, n = re.subn(
-                      r'(?m)^(\s*android\s*\{)',
-                      r'\1\n    ndkVersion "' + version + '"',
-                      content, count=1)
+                  content, n = re.subn(r'(?m)^(\s*android\s*\{)',
+                                       r'\1\n    ndkVersion "' + version + '"', content, count=1)
               if n:
                   path.write_text(content, encoding="utf-8")
                   print(f"NDK configured in {path}")
@@ -303,8 +273,8 @@ jobs:
               print("WARNING: Could not locate android { } block to set ndkVersion")
           PY
 
-      # 13. Raise minSdkVersion to 23 if the template is still on Flutter's
-      #     default (21). livekit_client and permission_handler both require 23.
+      # 13. FIXED: raise minSdkVersion inside defaultConfig { }, not android { }.
+      #     Handles Groovy + Kotlin DSL, respects flutter.minSdkVersion if already ≥ 23.
       - name: Configure minSdkVersion
         env:
           MIN_SDK: ${{ env.MIN_SDK_VERSION }}
@@ -313,45 +283,73 @@ jobs:
           import os, re
           from pathlib import Path
 
-          min_sdk = os.environ["MIN_SDK"]
-          files = [
-              Path("android/app/build.gradle.kts"),
-              Path("android/app/build.gradle"),
-          ]
-          patched = False
-          for path in files:
+          min_sdk = int(os.environ["MIN_SDK"])
+
+          def find_block(text, name):
+              """Return (start, end) indices of the `name { ... }` block, brace-matched."""
+              m = re.search(r'(?m)^\s*' + re.escape(name) + r'\s*\{', text)
+              if not m:
+                  return None
+              brace_start = m.end() - 1
+              depth = 0
+              i = brace_start
+              while i < len(text):
+                  if text[i] == '{':
+                      depth += 1
+                  elif text[i] == '}':
+                      depth -= 1
+                      if depth == 0:
+                          return (m.start(), i + 1)
+                  i += 1
+              return None
+
+          for path in [Path("android/app/build.gradle.kts"), Path("android/app/build.gradle")]:
               if not path.exists():
                   continue
               content = path.read_text(encoding="utf-8")
-              if path.suffix == ".kts":
-                  pattern = re.compile(r'(?m)^(\s*)minSdk\s*=\s*.*$')
-                  repl = lambda m: f'{m.group(1)}minSdk = {min_sdk}'
-              else:
-                  pattern = re.compile(r'(?m)^(\s*)minSdkVersion\s+.*$')
-                  repl = lambda m: f'{m.group(1)}minSdkVersion {min_sdk}'
+              is_kts = path.suffix == ".kts"
 
-              new_content, n = pattern.subn(repl, content)
-              if n:
-                  path.write_text(new_content, encoding="utf-8")
-                  print(f"minSdkVersion set to {min_sdk} in {path}")
-                  patched = True
-              else:
-                  # No minSdkVersion line — insert one inside android { }
-                  if path.suffix == ".kts":
-                      inject = f'    minSdk = {min_sdk}'
-                  else:
-                      inject = f'    minSdkVersion {min_sdk}'
-                  new_content, n2 = re.subn(
-                      r'(?m)^(\s*android\s*\{)',
-                      r'\1\n' + inject,
-                      content, count=1)
-                  if n2:
-                      path.write_text(new_content, encoding="utf-8")
-                      print(f"minSdkVersion inserted in {path}")
-                      patched = True
+              block = find_block(content, "defaultConfig")
+              if not block:
+                  print(f"WARNING: no defaultConfig {{ }} block found in {path}")
+                  continue
 
-          if not patched:
-              print("WARNING: Could not set minSdkVersion — check build.gradle manually")
+              start, end = block
+              block_text = content[start:end]
+
+              # Match minSdk / minSdkVersion line inside defaultConfig.
+              line_re = (
+                  re.compile(r'(?m)^(\s*)minSdk\s*=\s*([^\s#]+)') if is_kts
+                  else re.compile(r'(?m)^(\s*)minSdkVersion\s+([^\s#]+)')
+              )
+              m = line_re.search(block_text)
+
+              if m:
+                  value_expr = m.group(2).strip()
+                  literal = int(value_expr) if value_expr.isdigit() else None
+
+                  if literal is not None and literal >= min_sdk:
+                      print(f"minSdkVersion already {literal} in {path} — leaving alone")
+                      continue
+
+                  if literal is None and 'flutter.minSdkVersion' in value_expr:
+                      # Flutter 3.24's flutter.minSdkVersion is 23 — trust it.
+                      print(f"minSdkVersion uses {value_expr} in {path} — trusting Flutter default")
+                      continue
+
+                  new_value = f'minSdk = {min_sdk}' if is_kts else f'minSdkVersion {min_sdk}'
+                  new_line = f'{m.group(1)}{new_value}'
+                  new_block = block_text[:m.start()] + new_line + block_text[m.end():]
+                  content = content[:start] + new_block + content[end:]
+                  path.write_text(content, encoding="utf-8")
+                  print(f"Raised minSdkVersion to {min_sdk} in {path}")
+              else:
+                  # No minSdk line — insert right after the defaultConfig opening brace.
+                  insert = f'        minSdk = {min_sdk}\n' if is_kts else f'        minSdkVersion {min_sdk}\n'
+                  brace_pos = content.find('{', start)
+                  content = content[:brace_pos + 1] + '\n' + insert + content[brace_pos + 1:]
+                  path.write_text(content, encoding="utf-8")
+                  print(f"Inserted minSdkVersion {min_sdk} into defaultConfig in {path}")
           PY
 
       # 14. Android manifest permissions (idempotent)
