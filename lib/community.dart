@@ -385,7 +385,7 @@ class _TestimonyFormState extends State<TestimonyForm> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               value: _showName,
-              activeThumbColor: kBlue,
+              activeColor: kBlue,
               title: const Text('Show my name'),
               onChanged: _sending
                   ? null
@@ -629,7 +629,7 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           value: _urgent,
-          activeThumbColor: kRed,
+          activeColor: kRed,
           title: const Text('This is urgent'),
           onChanged: _sending
               ? null
