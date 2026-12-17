@@ -169,16 +169,23 @@ class _HomeShellState extends State<HomeShell> {
       appBar: AppBar(
         title: Text(_titles[_index]),
         actions: [
+          // COMPACT PRIVATE ROOMS BUTTON
           IconButton(
-            icon: const Icon(Icons.meeting_room_outlined),
-            tooltip: 'Private Rooms',
+            icon: const Icon(
+              Icons.video_call_rounded,
+              size: 22,
+            ),
+            tooltip: 'Graceway Private Rooms',
             onPressed: _openPrivateRooms,
+            visualDensity: VisualDensity.compact,
           ),
+
           IconButton(
             icon: const Icon(Icons.handyman_outlined),
             tooltip: 'Find Help',
             onPressed: _openFindHelp,
           ),
+
           IconButton(
             icon: const Icon(Icons.volunteer_activism),
             tooltip: 'Give',
@@ -192,15 +199,17 @@ class _HomeShellState extends State<HomeShell> {
         children: _pages,
       ),
 
+      // SMALL CIRCULAR PRIVATE ROOMS BUTTON
       floatingActionButton: _index == 0
-          ? FloatingActionButton.extended(
+          ? FloatingActionButton.small(
               onPressed: _openPrivateRooms,
-              backgroundColor: kGold,
-              foregroundColor: kBlue,
-              icon: const Icon(Icons.groups_rounded),
-              label: const Text(
-                'Private Rooms',
-                style: TextStyle(fontWeight: FontWeight.bold),
+              backgroundColor: kBlue,
+              foregroundColor: kGold,
+              elevation: 4,
+              tooltip: 'Graceway Private Rooms',
+              child: const Icon(
+                Icons.video_call_rounded,
+                size: 23,
               ),
             )
           : null,
