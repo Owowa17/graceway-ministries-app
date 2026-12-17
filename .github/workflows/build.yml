@@ -20,6 +20,7 @@ env:
   COMPILE_SDK_VERSION: '33'
   MIN_SDK_VERSION: '23'
   NDK_VERSION: '28.2.13676358'
+  FLUTTER_VERSION: '3.29.3'
   CI: 'true'
   TERM: 'dumb'
 
@@ -42,12 +43,12 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # 3. Flutter 3.27.4
-      # Required for flutter_webrtc Surface API compatibility.
+      # 3. Flutter 3.29.3
+      # Supports the SurfaceProducer callbacks required by flutter_webrtc.
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.27.4'
+          flutter-version: '3.29.3'
           channel: stable
           cache: true
 
@@ -107,9 +108,9 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/gradle.properties') }}
+          key: gradle-${{ runner.os }}-flutter-${{ env.FLUTTER_VERSION }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/gradle.properties') }}
           restore-keys: |
-            gradle-${{ runner.os }}-
+            gradle-${{ runner.os }}-flutter-${{ env.FLUTTER_VERSION }}-
 
       # 7. Cache Flutter dependencies
       - name: Cache Flutter dependencies
@@ -118,9 +119,9 @@ jobs:
           path: |
             ~/.pub-cache
             .dart_tool
-          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          key: pub-${{ runner.os }}-flutter-${{ env.FLUTTER_VERSION }}-${{ hashFiles('pubspec.lock') }}
           restore-keys: |
-            pub-${{ runner.os }}-
+            pub-${{ runner.os }}-flutter-${{ env.FLUTTER_VERSION }}-
 
       # 8. Show development versions
       - name: Show development versions
@@ -128,6 +129,18 @@ jobs:
           flutter --version
           dart --version
           java -version
+
+          echo "Expected Flutter version: $FLUTTER_VERSION"
+
+          ACTUAL=$(flutter --version --machine | python3 -c \
+            "import json,sys; print(json.load(sys.stdin)['frameworkVersion'])")
+
+          echo "Installed Flutter version: $ACTUAL"
+
+          if [ "$ACTUAL" != "$FLUTTER_VERSION" ]; then
+            echo "ERROR: Wrong Flutter version installed."
+            exit 1
+          fi
 
       # 9. Flutter doctor
       - name: Flutter doctor
@@ -147,7 +160,10 @@ jobs:
       # 11. Get Flutter dependencies
       - name: Get Flutter dependencies
         timeout-minutes: 10
-        run: flutter pub get
+        run: |
+          flutter pub get
+          echo "--- Resolved WebRTC dependency ---"
+          flutter pub deps | grep -i flutter_webrtc || true
 
       # 12. Verify Android SDK requirements
       - name: Verify Android SDK requirements
