@@ -1,3 +1,4 @@
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -12,29 +13,19 @@ import 'package:uuid/uuid.dart';
 // GRACEWAY & HEALING MINISTRIES
 // PRIVATE ROOMS
 //
-// Backend: Cloudflare Worker with Durable Object room state.
-//   POST /private_token     host=create, guest=join+wait
-//   POST /private_status    guest poll or host waiting list
-//   POST /private_admit     host admits a waiting guest
-//   POST /private_decline   host declines a guest
-//   POST /private_lock      host locks/unlocks the room
-//   POST /private_remove    host removes a participant
-//   POST /private_end       host ends the room for everyone
+// Uses existing Cloudflare Worker.
+// No new Worker required.
 //
-// Host must keep the hostControlToken returned by /private_token
-// and include it in all /private_* admin requests.
+// Endpoints:
+// POST /private_token
+// POST /private_status
+// POST /private_admit
+// POST /private_decline
+// POST /private_lock
+// POST /private_remove
+// POST /private_end
 //
-// Guest flow:
-//   1. POST /private_token -> status "waiting" + token (canPublish/canSubscribe true)
-//   2. connect() with cam/mic OFF, show waiting overlay
-//   3. poll /private_status every 3s -> admitted | declined | ended
-//   4. on admitted: enable local audio (listener) or optional cam
-//
-// Host flow:
-//   1. POST /private_token (host) -> status "host" + hostControlToken + room code
-//   2. show room code to share, connect with cam/mic ON
-//   3. poll /private_status (host) -> waiting guests, admitted list
-//   4. admit / decline / lock / remove / end via /private_*
+// LiveKit client API: 2.x
 // ============================================================
 
 class PrivateRoomsPage extends StatefulWidget {
@@ -45,7 +36,6 @@ class PrivateRoomsPage extends StatefulWidget {
 }
 
 class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
-  // Change this if you ever move the Worker.
   static const String _workerUrl =
       'https://graceway-live.gracewayandhealingministries.workers.dev';
 
@@ -56,98 +46,132 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
   static const Duration _pollInterval = Duration(seconds: 3);
   static const int _maxParticipantsDefault = 12;
 
-  // ---- Lobby form ----
   final _nameController = TextEditingController();
   final _codeController = TextEditingController();
   final _pinController = TextEditingController();
+
+  final _uuid = const Uuid();
+
   bool _showPin = false;
-
-  // ---- Session state ----
   bool _connecting = false;
-  String? _errorMessage;
-
-  Room? _room;
-  bool _isHost = false;
-  String _hostControlToken = '';
-  String _currentRoom = '';
-  String _currentName = '';
-  String _currentIdentity = '';
-  int _maxParticipants = _maxParticipantsDefault;
-  DateTime? _expiresAt;
-
   bool _connected = false;
+  bool _isHost = false;
   bool _microphoneEnabled = false;
   bool _cameraEnabled = false;
+  bool _speakerOn = true;
   bool _locked = false;
   bool _waitingForHost = false;
   bool _admitted = false;
   bool _ending = false;
 
-  Timer? _pollTimer;
-  Timer? _countdownTimer;
-  String _countdown = '';
+  String? _errorMessage;
 
-  // Host-side waiting room + admitted list
-  final List<Map<String, dynamic>> _waitingGuests = [];
+  Room? _room;
+
+  // LiveKit 2.x event listener.
+  EventsListener<RoomEvent>? _roomEventsListener;
+
+  String _hostControlToken = '';
+  String _currentRoom = '';
+  String _currentName = '';
+  String _currentIdentity = '';
+
+  int _maxParticipants = _maxParticipantsDefault;
   int _admittedCount = 0;
 
-  final _uuid = const Uuid();
+  DateTime? _expiresAt;
+
+  Timer? _pollTimer;
+  Timer? _countdownTimer;
+
+  String _countdown = '';
+
+  final List<Map<String, dynamic>> _waitingGuests = [];
+
+  static final RegExp _uuidRoomRe = RegExp(
+    r'^private-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+  );
 
   @override
   void dispose() {
     _pollTimer?.cancel();
     _countdownTimer?.cancel();
-    _room?.disconnect();
+
+    _roomEventsListener?.dispose();
+    _roomEventsListener = null;
+
+    final oldRoom = _room;
+    _room = null;
+
+    if (oldRoom != null) {
+      oldRoom.removeListener(_onRoomChanged);
+      unawaited(oldRoom.disconnect());
+      unawaited(oldRoom.dispose());
+    }
+
     _nameController.dispose();
     _codeController.dispose();
     _pinController.dispose();
+
     super.dispose();
   }
 
-  // ----------------------------------------------------------
-  // VALIDATION / SANITIZATION
-  // ----------------------------------------------------------
+  // ==========================================================
+  // VALIDATION
+  // ==========================================================
 
-  static final _uuidRoomRe = RegExp(
-    r'^private-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
-  );
-
-  String _generateRoomCode() => 'private-${_uuid.v4().toLowerCase()}';
+  String _generateRoomCode() =>
+      'private-${_uuid.v4().toLowerCase()}';
 
   String _normalizeRoomCodeInput(String raw) {
-    var v = raw.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '');
-    if (v.isEmpty) return '';
-    if (!v.startsWith('private-')) v = 'private-$v';
-    return _uuidRoomRe.hasMatch(v) ? v : '';
+    var value = raw.trim().toLowerCase().replaceAll(
+          RegExp(r'\s+'),
+          '',
+        );
+
+    if (value.isEmpty) return '';
+
+    if (!value.startsWith('private-')) {
+      value = 'private-$value';
+    }
+
+    return _uuidRoomRe.hasMatch(value) ? value : '';
   }
 
   String _generateIdentity() {
-    final ts = DateTime.now().millisecondsSinceEpoch;
-    final rand = _uuid.v4().substring(0, 8);
-    return 'p_${ts}_$rand';
+    final timestamp = DateTime.now().millisecondsSinceEpoch;
+    final random = _uuid.v4().substring(0, 8);
+    return 'p_${timestamp}_$random';
   }
 
-  bool _validName(String v) {
-    final t = v.trim();
-    return t.isNotEmpty && t.length <= 50;
+  bool _validName(String value) {
+    final name = value.trim();
+    return name.isNotEmpty && name.length <= 50;
   }
 
-  // ----------------------------------------------------------
-  // ERROR / MESSAGE HELPERS
-  // ----------------------------------------------------------
+  // ==========================================================
+  // MESSAGES
+  // ==========================================================
 
-  String _friendlyError(Object e) {
-    final s = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
-    final map = {
+  String _friendlyError(Object error) {
+    final message = error
+        .toString()
+        .replaceFirst(RegExp(r'^Exception:\s*'), '')
+        .trim();
+
+    const messages = {
       'invalid_room': 'Invalid room code.',
       'invalid_name': 'Your name is not valid.',
       'invalid_pin': 'Incorrect broadcaster PIN.',
       'Unauthorized: incorrect PIN.': 'Incorrect broadcaster PIN.',
-      'You were declined by the host.': 'The host declined your request.',
-      'This room is locked.': 'This room is locked. Ask the host to unlock.',
+      'You were declined by the host.':
+          'The host declined your request.',
+      'This room is locked.':
+          'This room is locked. Ask the host to unlock it.',
       'This room is full.': 'This room is full.',
       'This room has expired.': 'This room has expired.',
-      'Room does not exist or has ended.': 'The room has ended.',
+      'Room does not exist or has ended.':
+          'The room has ended.',
       'Waiting room is full. Try again later.':
           'The waiting room is full. Try again shortly.',
       'Too many requests. Please try again shortly.':
@@ -157,30 +181,32 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
       'You are not registered in this room.':
           'The host ended the room or you are no longer in it.',
     };
-    return map[s] ?? s;
+
+    return messages[message] ?? message;
   }
 
-  void _showMessage(String msg, {bool error = false}) {
+  void _showMessage(String message, {bool error = false}) {
     if (!mounted) return;
+
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(msg),
+        content: Text(message),
         behavior: SnackBarBehavior.floating,
         backgroundColor: error ? Colors.red.shade700 : null,
       ),
     );
   }
 
-  // ----------------------------------------------------------
-  // HTTP HELPERS
-  // ----------------------------------------------------------
+  // ==========================================================
+  // HTTP
+  // ==========================================================
 
   Future<Map<String, dynamic>> _postJson(
     String path,
     Map<String, dynamic> body, {
     Duration timeout = const Duration(seconds: 25),
   }) async {
-    final resp = await http
+    final response = await http
         .post(
           Uri.parse('$_workerUrl$path'),
           headers: const {
@@ -192,22 +218,31 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         .timeout(timeout);
 
     Map<String, dynamic> data;
+
     try {
-      final decoded = jsonDecode(resp.body);
-      if (decoded is! Map) throw const FormatException('Invalid server response.');
+      final decoded = jsonDecode(response.body);
+
+      if (decoded is! Map) {
+        throw const FormatException('Invalid server response.');
+      }
+
       data = Map<String, dynamic>.from(decoded);
     } catch (_) {
       throw Exception(
-        'The server returned an invalid response (HTTP ${resp.statusCode}).',
+        'The server returned an invalid response '
+        '(HTTP ${response.statusCode}).',
       );
     }
 
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      final err = data['error']?.toString() ??
+    if (response.statusCode < 200 ||
+        response.statusCode >= 300) {
+      final error = data['error']?.toString() ??
           data['message']?.toString() ??
-          'HTTP ${resp.statusCode}';
-      throw Exception(err);
+          'HTTP ${response.statusCode}';
+
+      throw Exception(error);
     }
+
     return data;
   }
 
@@ -216,8 +251,11 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
     Map<String, dynamic> body,
   ) {
     if (_hostControlToken.isEmpty) {
-      return Future.error(Exception('Host authorization missing.'));
+      return Future.error(
+        Exception('Host authorization missing.'),
+      );
     }
+
     return _postJson(path, {
       ...body,
       'roomName': _currentRoom,
@@ -225,20 +263,23 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
     });
   }
 
-  // ----------------------------------------------------------
+  // ==========================================================
   // PERMISSIONS
-  // ----------------------------------------------------------
+  // ==========================================================
 
   Future<bool> _requestMediaPermissions() async {
-    final mic = await Permission.microphone.request();
-    if (!mic.isGranted) {
+    final microphone = await Permission.microphone.request();
+
+    if (!microphone.isGranted) {
       if (!mounted) return false;
-      final open = await showDialog<bool>(
+
+      final openSettings = await showDialog<bool>(
         context: context,
         builder: (_) => AlertDialog(
           title: const Text('Microphone required'),
           content: const Text(
-            'Private rooms need microphone access so you can be heard.',
+            'Private rooms need microphone access '
+            'so you can be heard.',
           ),
           actions: [
             TextButton(
@@ -252,33 +293,52 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
           ],
         ),
       );
-      if (open == true) await openAppSettings();
+
+      if (openSettings == true) {
+        await openAppSettings();
+      }
+
       return false;
     }
-    // Camera optional (listeners may never use it). Request quietly.
-    await Permission.camera.request();
+
+    // Camera is optional. Request it when a user chooses video.
     return true;
   }
 
-  // ----------------------------------------------------------
+  Future<bool> _requestCameraPermission() async {
+    final camera = await Permission.camera.request();
+
+    if (!camera.isGranted) {
+      _showMessage(
+        'Camera permission is needed to turn on video.',
+        error: true,
+      );
+      return false;
+    }
+
+    return true;
+  }
+
+  // ==========================================================
   // LOBBY ACTIONS
-  // ----------------------------------------------------------
+  // ==========================================================
 
   Future<void> _createRoom() async {
     final name = _nameController.text.trim();
     final pin = _pinController.text.trim();
+
     if (!_validName(name)) {
       _showMessage('Enter your name.', error: true);
       return;
     }
+
     if (pin.isEmpty) {
       _showMessage('Enter your host PIN.', error: true);
       return;
     }
 
-    final roomCode = _generateRoomCode();
     await _connect(
-      roomCode: roomCode,
+      roomCode: _generateRoomCode(),
       name: name,
       role: 'host',
       pin: pin,
@@ -287,15 +347,20 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
 
   Future<void> _joinRoom() async {
     final name = _nameController.text.trim();
-    final code = _normalizeRoomCodeInput(_codeController.text);
+    final code = _normalizeRoomCodeInput(
+      _codeController.text,
+    );
+
     if (!_validName(name)) {
       _showMessage('Enter your name.', error: true);
       return;
     }
+
     if (code.isEmpty) {
       _showMessage('Enter a valid private room code.', error: true);
       return;
     }
+
     await _connect(
       roomCode: code,
       name: name,
@@ -304,9 +369,9 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
     );
   }
 
-  // ----------------------------------------------------------
-  // CONNECT (shared host/guest path)
-  // ----------------------------------------------------------
+  // ==========================================================
+  // CONNECT
+  // ==========================================================
 
   Future<void> _connect({
     required String roomCode,
@@ -322,10 +387,14 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
     });
 
     Room? newRoom;
+    EventsListener<RoomEvent>? newListener;
 
     try {
-      final granted = await _requestMediaPermissions();
-      if (!granted) throw Exception('Microphone permission is required.');
+      final permissionGranted = await _requestMediaPermissions();
+
+      if (!permissionGranted) {
+        throw Exception('Microphone permission is required.');
+      }
 
       final identity = _generateIdentity();
 
@@ -337,66 +406,98 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         if (role == 'host') 'broadcasterPin': pin,
       });
 
-      final serverUrl = tokenData['serverUrl']?.toString() ?? '';
+      final serverUrl =
+          tokenData['serverUrl']?.toString() ?? '';
+
       final token = tokenData['token']?.toString() ?? '';
+
       if (serverUrl.isEmpty || token.isEmpty) {
-        throw Exception('The server did not return a valid LiveKit token.');
+        throw Exception(
+          'The server did not return a valid LiveKit token.',
+        );
       }
 
       newRoom = Room(
-        roomOptions: const RoomOptions(adaptiveStream: true, dynacast: true),
+        roomOptions: const RoomOptions(
+          adaptiveStream: true,
+          dynacast: true,
+        ),
       );
+
       newRoom.addListener(_onRoomChanged);
-      newRoom.on<RoomDisconnectedEvent>(_onRoomDisconnected);
+
+      // Correct LiveKit 2.x event registration.
+      newListener = newRoom.createListener()
+        ..on<RoomDisconnectedEvent>(_onRoomDisconnected);
 
       await newRoom.connect(serverUrl, token);
 
       final isHost = role == 'host';
 
-      // Host: enable local media immediately.
-      // Guest: keep media OFF until admitted.
+      // Host starts with microphone enabled.
+      // Guest starts with local media disabled.
       if (isHost) {
         try {
-          await newRoom.localParticipant?.setMicrophoneEnabled(true);
+          await newRoom.localParticipant
+              ?.setMicrophoneEnabled(true);
           _microphoneEnabled = true;
         } catch (_) {
           _microphoneEnabled = false;
         }
+
         try {
-          await newRoom.localParticipant?.setCameraEnabled(false);
+          await newRoom.localParticipant
+              ?.setCameraEnabled(false);
           _cameraEnabled = false;
         } catch (_) {}
       } else {
         try {
-          await newRoom.localParticipant?.setMicrophoneEnabled(false);
-          await newRoom.localParticipant?.setCameraEnabled(false);
+          await newRoom.localParticipant
+              ?.setMicrophoneEnabled(false);
+          await newRoom.localParticipant
+              ?.setCameraEnabled(false);
         } catch (_) {}
+
         _microphoneEnabled = false;
         _cameraEnabled = false;
       }
 
       if (!mounted) {
+        newListener.dispose();
+        newRoom.removeListener(_onRoomChanged);
         await newRoom.disconnect();
+        await newRoom.dispose();
         return;
       }
 
       _room = newRoom;
+      _roomEventsListener = newListener;
+
       _isHost = isHost;
       _currentRoom = roomCode;
       _currentName = name;
       _currentIdentity = identity;
-      _hostControlToken =
-          isHost ? (tokenData['hostControlToken']?.toString() ?? '') : '';
+
+      _hostControlToken = isHost
+          ? tokenData['hostControlToken']?.toString() ?? ''
+          : '';
+
       _maxParticipants =
           (tokenData['maxParticipants'] as num?)?.toInt() ??
               _maxParticipantsDefault;
-      final expMs = (tokenData['expiresAt'] as num?)?.toInt();
-      _expiresAt =
-          expMs != null ? DateTime.fromMillisecondsSinceEpoch(expMs) : null;
-      _locked = (tokenData['locked'] as bool?) ?? false;
+
+      final expiry =
+          (tokenData['expiresAt'] as num?)?.toInt();
+
+      _expiresAt = expiry != null
+          ? DateTime.fromMillisecondsSinceEpoch(expiry)
+          : null;
+
+      _locked = tokenData['locked'] as bool? ?? false;
 
       final initialStatus =
-          (tokenData['status']?.toString() ?? (isHost ? 'host' : 'waiting'))
+          (tokenData['status']?.toString() ??
+                  (isHost ? 'host' : 'waiting'))
               .toLowerCase();
 
       _admitted = isHost || initialStatus == 'admitted';
@@ -412,332 +513,503 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
       _startCountdown();
 
       if (isHost) {
-        await _refreshHostStatus(); // prime waiting list
+        await _refreshHostStatus();
       } else if (_admitted) {
         await _enableGuestMedia();
       }
-    } catch (e) {
+    } catch (error) {
       if (newRoom != null) {
+        newListener?.dispose();
+        newRoom.removeListener(_onRoomChanged);
+
         try {
-          newRoom.removeListener(_onRoomChanged);
-          newRoom.off<RoomDisconnectedEvent>(_onRoomDisconnected);
           await newRoom.disconnect();
         } catch (_) {}
+
+        try {
+          await newRoom.dispose();
+        } catch (_) {}
       }
+
       if (!mounted) return;
+
       setState(() {
         _connecting = false;
         _connected = false;
-        _errorMessage = _friendlyError(e);
+        _errorMessage = _friendlyError(error);
       });
     }
   }
 
   void _onRoomChanged() {
-    if (mounted) setState(() {});
+    if (mounted) {
+      setState(() {});
+    }
   }
 
-  Future<void> _onRoomDisconnected(RoomDisconnectedEvent event) async {
-    if (_ending) return;
-    if (!mounted) return;
+  Future<void> _onRoomDisconnected(
+    RoomDisconnectedEvent event,
+  ) async {
+    if (_ending || !mounted) return;
+
     final reason = event.reason?.toString() ?? '';
-    await _teardownRoom(showMessage: 'Disconnected: $reason');
+
+    await _teardownRoom(
+      showMessage: reason.isEmpty
+          ? 'Disconnected from the room.'
+          : 'Disconnected: $reason',
+    );
   }
 
-  // ----------------------------------------------------------
-  // POLLING + COUNTDOWN
-  // ----------------------------------------------------------
+  // ==========================================================
+  // POLLING AND COUNTDOWN
+  // ==========================================================
 
   void _startPolling() {
     _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(_pollInterval, (_) async {
-      if (!mounted || !_connected) return;
-      if (_isHost) {
-        await _refreshHostStatus();
-      } else if (!_admitted) {
-        await _pollGuestStatus();
-      }
-    });
+
+    _pollTimer = Timer.periodic(
+      _pollInterval,
+      (_) async {
+        if (!mounted || !_connected) return;
+
+        if (_isHost) {
+          await _refreshHostStatus();
+        } else if (!_admitted) {
+          await _pollGuestStatus();
+        }
+      },
+    );
   }
 
   void _startCountdown() {
     _countdownTimer?.cancel();
+
     if (_expiresAt == null) return;
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted || _expiresAt == null) return;
-      final d = _expiresAt!.difference(DateTime.now());
-      if (d.isNegative) {
-        _countdownTimer?.cancel();
-        _handleExpiry();
-        return;
-      }
-      final label = d.inHours > 0
-          ? '${d.inHours}h ${d.inMinutes % 60}m'
-          : '${d.inMinutes}m ${d.inSeconds % 60}s';
-      if (label != _countdown) {
-        setState(() => _countdown = label);
-      }
-    });
+
+    _countdownTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) {
+        if (!mounted || _expiresAt == null) return;
+
+        final difference =
+            _expiresAt!.difference(DateTime.now());
+
+        if (difference.isNegative) {
+          _countdownTimer?.cancel();
+          _handleExpiry();
+          return;
+        }
+
+        final label = difference.inHours > 0
+            ? '${difference.inHours}h '
+                '${difference.inMinutes % 60}m'
+            : '${difference.inMinutes}m '
+                '${difference.inSeconds % 60}s';
+
+        if (label != _countdown) {
+          setState(() => _countdown = label);
+        }
+      },
+    );
   }
 
   Future<void> _handleExpiry() async {
     if (_ending) return;
+
     _ending = true;
-    await _teardownRoom(showMessage: 'This room has expired.');
+
+    await _teardownRoom(
+      showMessage: 'This room has expired.',
+    );
   }
 
-  // ----------------------------------------------------------
-  // HOST: refresh waiting + admitted list
-  // ----------------------------------------------------------
+  // ==========================================================
+  // HOST STATUS
+  // ==========================================================
 
   Future<void> _refreshHostStatus() async {
     try {
-      final data = await _hostAdmin('/private_status', const {});
-      final participants =
-          (data['participants'] as List?)?.cast<Map<String, dynamic>>() ?? [];
+      final data = await _hostAdmin(
+        '/private_status',
+        const {},
+      );
+
+      final rawParticipants = data['participants'] as List? ?? [];
+
       final waiting = <Map<String, dynamic>>[];
-      int admitted = 0;
-      for (final p in participants) {
-        final st = (p['status']?.toString() ?? '').toLowerCase();
-        if (st == 'waiting') waiting.add(p);
-        else if (st == 'admitted') admitted++;
+      var admitted = 0;
+
+      for (final item in rawParticipants) {
+        if (item is! Map) continue;
+
+        final participant =
+            Map<String, dynamic>.from(item);
+
+        final status =
+            participant['status']?.toString().toLowerCase() ?? '';
+
+        if (status == 'waiting') {
+          waiting.add(participant);
+        } else if (status == 'admitted') {
+          admitted++;
+        }
       }
+
       if (!mounted) return;
+
       setState(() {
-        _locked = (data['locked'] as bool?) ?? _locked;
+        _locked = data['locked'] as bool? ?? _locked;
+
         _waitingGuests
           ..clear()
           ..addAll(waiting);
+
         _admittedCount = admitted;
       });
-    } catch (e) {
-      // Non-fatal: network hiccup while polling should not blow up the UI.
-      // Only surface if room truly ended.
-      final msg = _friendlyError(e);
-      if (msg.toLowerCase().contains('ended') ||
-          msg.toLowerCase().contains('does not exist') ||
-          msg.toLowerCase().contains('not registered')) {
-        await _teardownRoom(showMessage: msg);
+    } catch (error) {
+      final message = _friendlyError(error).toLowerCase();
+
+      if (message.contains('ended') ||
+          message.contains('does not exist') ||
+          message.contains('not registered')) {
+        await _teardownRoom(
+          showMessage: _friendlyError(error),
+        );
       }
     }
   }
 
-  // ----------------------------------------------------------
-  // GUEST: poll for admit / decline / end
-  // ----------------------------------------------------------
+  // ==========================================================
+  // GUEST STATUS
+  // ==========================================================
 
   Future<void> _pollGuestStatus() async {
     try {
-      final data = await _postJson('/private_status', {
-        'roomName': _currentRoom,
-        'participantName': _currentIdentity,
-      });
-      if ((data['ended'] as bool?) == true) {
-        await _teardownRoom(showMessage: 'The host ended the room.');
+      final data = await _postJson(
+        '/private_status',
+        {
+          'roomName': _currentRoom,
+          'participantName': _currentIdentity,
+        },
+      );
+
+      if (data['ended'] == true) {
+        await _teardownRoom(
+          showMessage: 'The host ended the room.',
+        );
         return;
       }
-      final st = (data['status']?.toString() ?? '').toLowerCase();
-      if (st == 'admitted' && !_admitted) {
+
+      final status =
+          data['status']?.toString().toLowerCase() ?? '';
+
+      if (status == 'admitted' && !_admitted) {
         _admitted = true;
         _waitingForHost = false;
+
         if (mounted) setState(() {});
+
         await _enableGuestMedia();
-      } else if (st == 'declined') {
+      } else if (status == 'declined') {
         await _teardownRoom(
           showMessage: 'The host declined your request.',
         );
       }
-    } catch (e) {
-      final msg = _friendlyError(e);
-      if (msg.toLowerCase().contains('ended') ||
-          msg.toLowerCase().contains('does not exist') ||
-          msg.toLowerCase().contains('not registered')) {
-        await _teardownRoom(showMessage: msg);
+    } catch (error) {
+      final message = _friendlyError(error).toLowerCase();
+
+      if (message.contains('ended') ||
+          message.contains('does not exist') ||
+          message.contains('not registered')) {
+        await _teardownRoom(
+          showMessage: _friendlyError(error),
+        );
       }
-      // Otherwise keep polling — transient network error.
     }
   }
 
   Future<void> _enableGuestMedia() async {
     try {
-      await _room?.localParticipant?.setMicrophoneEnabled(true);
-      if (mounted) setState(() => _microphoneEnabled = true);
+      await _room?.localParticipant
+          ?.setMicrophoneEnabled(true);
+
+      if (mounted) {
+        setState(() => _microphoneEnabled = true);
+      }
     } catch (_) {
-      if (mounted) setState(() => _microphoneEnabled = false);
+      if (mounted) {
+        setState(() => _microphoneEnabled = false);
+      }
     }
+
     try {
-      await _room?.localParticipant?.setCameraEnabled(false);
-      if (mounted) setState(() => _cameraEnabled = false);
+      await _room?.localParticipant
+          ?.setCameraEnabled(false);
+
+      if (mounted) {
+        setState(() => _cameraEnabled = false);
+      }
     } catch (_) {}
   }
 
-  // ----------------------------------------------------------
-  // HOST: admit / decline / lock / remove / end
-  // ----------------------------------------------------------
+  // ==========================================================
+  // HOST CONTROLS
+  // ==========================================================
 
   Future<void> _admitGuest(String identity) async {
     try {
-      await _hostAdmin('/private_admit', {'guestIdentity': identity});
+      await _hostAdmin(
+        '/private_admit',
+        {'guestIdentity': identity},
+      );
+
       _showMessage('Guest admitted.');
       await _refreshHostStatus();
-    } catch (e) {
-      _showMessage(_friendlyError(e), error: true);
+    } catch (error) {
+      _showMessage(
+        _friendlyError(error),
+        error: true,
+      );
     }
   }
 
   Future<void> _declineGuest(String identity) async {
     try {
-      await _hostAdmin('/private_decline', {'guestIdentity': identity});
+      await _hostAdmin(
+        '/private_decline',
+        {'guestIdentity': identity},
+      );
+
       _showMessage('Guest declined.');
       await _refreshHostStatus();
-    } catch (e) {
-      _showMessage(_friendlyError(e), error: true);
+    } catch (error) {
+      _showMessage(
+        _friendlyError(error),
+        error: true,
+      );
     }
   }
 
   Future<void> _toggleLock() async {
     final newState = !_locked;
+
     try {
-      await _hostAdmin('/private_lock', {'locked': newState});
+      await _hostAdmin(
+        '/private_lock',
+        {'locked': newState},
+      );
+
       if (!mounted) return;
+
       setState(() => _locked = newState);
-      _showMessage(newState ? 'Room locked.' : 'Room unlocked.');
-    } catch (e) {
-      _showMessage(_friendlyError(e), error: true);
+
+      _showMessage(
+        newState ? 'Room locked.' : 'Room unlocked.',
+      );
+    } catch (error) {
+      _showMessage(
+        _friendlyError(error),
+        error: true,
+      );
     }
   }
 
   Future<void> _removeParticipant(String identity) async {
     try {
-      await _hostAdmin('/private_remove', {'participantIdentity': identity});
+      await _hostAdmin(
+        '/private_remove',
+        {'participantIdentity': identity},
+      );
+
       _showMessage('Participant removed.');
       await _refreshHostStatus();
-    } catch (e) {
-      _showMessage(_friendlyError(e), error: true);
+    } catch (error) {
+      _showMessage(
+        _friendlyError(error),
+        error: true,
+      );
     }
   }
 
   Future<void> _endRoomForEveryone() async {
-    final ok = await showDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('End room for everyone?'),
-        content: const Text('All guests will be disconnected.'),
+        content: const Text(
+          'All guests will be disconnected.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red,
+            ),
             onPressed: () => Navigator.pop(context, true),
             child: const Text('End room'),
           ),
         ],
       ),
     );
-    if (ok != true || !mounted) return;
+
+    if (confirmed != true || !mounted) return;
+
     try {
       await _hostAdmin('/private_end', const {});
     } catch (_) {}
-    await _teardownRoom(showMessage: 'Room ended.');
+
+    await _teardownRoom(
+      showMessage: 'Room ended.',
+    );
   }
 
-  // ----------------------------------------------------------
-  // LOCAL MEDIA CONTROLS
-  // ----------------------------------------------------------
+  // ==========================================================
+  // LOCAL MEDIA
+  // ==========================================================
 
   Future<void> _toggleMicrophone() async {
     if (_room == null || !_connected || !_admitted) return;
+
     try {
       final next = !_microphoneEnabled;
-      await _room!.localParticipant?.setMicrophoneEnabled(next);
-      if (mounted) setState(() => _microphoneEnabled = next);
-    } catch (e) {
-      _showMessage('Microphone error: $e', error: true);
+
+      await _room!.localParticipant
+          ?.setMicrophoneEnabled(next);
+
+      if (mounted) {
+        setState(() => _microphoneEnabled = next);
+      }
+    } catch (error) {
+      _showMessage(
+        'Microphone error: $error',
+        error: true,
+      );
     }
   }
 
   Future<void> _toggleCamera() async {
     if (_room == null || !_connected || !_admitted) return;
+
+    if (!_cameraEnabled) {
+      final granted = await _requestCameraPermission();
+      if (!granted) return;
+    }
+
     try {
       final next = !_cameraEnabled;
-      await _room!.localParticipant?.setCameraEnabled(next);
-      if (mounted) setState(() => _cameraEnabled = next);
-    } catch (e) {
-      _showMessage('Camera error: $e', error: true);
+
+      await _room!.localParticipant
+          ?.setCameraEnabled(next);
+
+      if (mounted) {
+        setState(() => _cameraEnabled = next);
+      }
+    } catch (error) {
+      _showMessage(
+        'Camera error: $error',
+        error: true,
+      );
     }
   }
 
   Future<void> _toggleSpeaker() async {
     try {
-      // Correct API for livekit_client 2.x.
       await Hardware.instance.setSpeakerphoneOn(!_speakerOn);
-      if (mounted) setState(() => _speakerOn = !_speakerOn);
-    } catch (e) {
-      _showMessage('Speaker error: $e', error: true);
+
+      if (mounted) {
+        setState(() => _speakerOn = !_speakerOn);
+      }
+    } catch (error) {
+      _showMessage(
+        'Speaker error: $error',
+        error: true,
+      );
     }
   }
 
-  bool _speakerOn = true;
-
-  // ----------------------------------------------------------
-  // LEAVE / TEARDOWN
-  // ----------------------------------------------------------
+  // ==========================================================
+  // LEAVE AND TEARDOWN
+  // ==========================================================
 
   Future<void> _confirmLeave() async {
-    final ok = await showDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Leave room?'),
-        content: Text(_isHost
-            ? 'Guests will be disconnected if you end the room.'
-            : 'You can rejoin with the same code while the room is active.'),
+        content: Text(
+          _isHost
+              ? 'Guests will be disconnected if you end the room.'
+              : 'You can rejoin with the same code while the room is active.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
             child: const Text('Stay'),
           ),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red,
+            ),
             onPressed: () => Navigator.pop(context, true),
             child: const Text('Leave'),
           ),
         ],
       ),
     );
-    if (ok == true) {
-      if (_isHost) {
-        try {
-          await _hostAdmin('/private_end', const {});
-        } catch (_) {}
-      }
-      await _teardownRoom(showMessage: 'You left the room.');
+
+    if (confirmed != true) return;
+
+    if (_isHost) {
+      try {
+        await _hostAdmin('/private_end', const {});
+      } catch (_) {}
     }
+
+    await _teardownRoom(
+      showMessage: 'You left the room.',
+    );
   }
 
-  Future<void> _teardownRoom({String? showMessage}) async {
+  Future<void> _teardownRoom({
+    String? showMessage,
+  }) async {
+    if (_ending && !_connected && _room == null) return;
+
     _ending = true;
+
     _pollTimer?.cancel();
     _pollTimer = null;
+
     _countdownTimer?.cancel();
     _countdownTimer = null;
 
     final oldRoom = _room;
     _room = null;
 
+    // Dispose the LiveKit event listener before disconnecting.
+    _roomEventsListener?.dispose();
+    _roomEventsListener = null;
+
     if (oldRoom != null) {
       oldRoom.removeListener(_onRoomChanged);
-      oldRoom.off<RoomDisconnectedEvent>(_onRoomDisconnected);
+
       try {
         await oldRoom.disconnect();
       } catch (_) {}
+
       try {
         await oldRoom.dispose();
       } catch (_) {}
     }
 
-    if (!mounted) return;
+    if (!mounted) {
+      _ending = false;
+      return;
+    }
 
     setState(() {
       _connected = false;
@@ -745,14 +1017,18 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
       _isHost = false;
       _admitted = false;
       _waitingForHost = false;
+
       _microphoneEnabled = false;
       _cameraEnabled = false;
+
       _hostControlToken = '';
       _currentRoom = '';
       _currentName = '';
       _currentIdentity = '';
+
       _waitingGuests.clear();
       _admittedCount = 0;
+
       _locked = false;
       _expiresAt = null;
       _countdown = '';
@@ -760,32 +1036,47 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
     });
 
     _ending = false;
-    if (showMessage != null) _showMessage(showMessage);
+
+    if (showMessage != null) {
+      _showMessage(showMessage);
+    }
   }
 
-  // ----------------------------------------------------------
-  // CLIPBOARD / SHARE
-  // ----------------------------------------------------------
+  // ==========================================================
+  // CLIPBOARD
+  // ==========================================================
 
   Future<void> _copyCode() async {
     if (_currentRoom.isEmpty) return;
-    await Clipboard.setData(ClipboardData(text: _currentRoom));
+
+    await Clipboard.setData(
+      ClipboardData(text: _currentRoom),
+    );
+
     _showMessage('Room code copied.');
   }
 
   Future<void> _copyShareText() async {
     if (_currentRoom.isEmpty) return;
+
     final text =
         'Join my Graceway Private Room.\n\n'
         'Room code: $_currentRoom\n\n'
-        'Open Graceway → Private Rooms → Join, and paste the code.';
-    await Clipboard.setData(ClipboardData(text: text));
-    _showMessage('Invitation copied. Paste it into WhatsApp.');
+        'Open Graceway → Private Rooms → Join, '
+        'and paste the code.';
+
+    await Clipboard.setData(
+      ClipboardData(text: text),
+    );
+
+    _showMessage(
+      'Invitation copied. Paste it into WhatsApp.',
+    );
   }
 
-  // ----------------------------------------------------------
-  // UI: LOBBY
-  // ----------------------------------------------------------
+  // ==========================================================
+  // MAIN UI
+  // ==========================================================
 
   @override
   Widget build(BuildContext context) {
@@ -807,11 +1098,17 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
           ),
         ),
         body: SafeArea(
-          child: _connected ? _buildInRoom() : _buildLobby(),
+          child: _connected
+              ? _buildInRoom()
+              : _buildLobby(),
         ),
       ),
     );
   }
+
+  // ==========================================================
+  // LOBBY UI
+  // ==========================================================
 
   Widget _buildLobby() {
     return SingleChildScrollView(
@@ -821,17 +1118,23 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         children: [
           _buildHeroCard(),
           const SizedBox(height: 20),
+
           if (_errorMessage != null) ...[
             Container(
               padding: const EdgeInsets.all(13),
               decoration: BoxDecoration(
                 color: Colors.red.shade50,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.red.shade200),
+                border: Border.all(
+                  color: Colors.red.shade200,
+                ),
               ),
               child: Row(
                 children: [
-                  Icon(Icons.error_outline, color: Colors.red.shade800),
+                  Icon(
+                    Icons.error_outline,
+                    color: Colors.red.shade800,
+                  ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
@@ -847,15 +1150,19 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
             ),
             const SizedBox(height: 16),
           ],
+
           _buildField(
             controller: _nameController,
             label: 'Your name',
             hint: 'e.g. Michael',
             icon: Icons.person_outline,
           ),
+
           const SizedBox(height: 22),
+
           _sectionTitle('Host a new room'),
           const SizedBox(height: 10),
+
           _buildField(
             controller: _pinController,
             label: 'Broadcaster PIN',
@@ -863,19 +1170,30 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
             icon: Icons.key_rounded,
             obscure: true,
             suffix: IconButton(
-              onPressed: () => setState(() => _showPin = !_showPin),
-              icon: Icon(_showPin ? Icons.visibility_off : Icons.visibility),
+              onPressed: () {
+                setState(() => _showPin = !_showPin);
+              },
+              icon: Icon(
+                _showPin
+                    ? Icons.visibility_off
+                    : Icons.visibility,
+              ),
             ),
           ),
+
           const SizedBox(height: 12),
+
           _primaryActionButton(
             label: 'Create private room',
             icon: Icons.add_call,
             onPressed: _connecting ? null : _createRoom,
           ),
+
           const SizedBox(height: 24),
+
           _sectionTitle('Join a room'),
           const SizedBox(height: 10),
+
           _buildField(
             controller: _codeController,
             label: 'Room code',
@@ -883,18 +1201,24 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
             icon: Icons.meeting_room_outlined,
             autocorrect: false,
           ),
+
           const SizedBox(height: 12),
+
           _secondaryActionButton(
             label: 'Request to join',
             icon: Icons.login,
             onPressed: _connecting ? null : _joinRoom,
           ),
+
           if (_connecting) ...[
             const SizedBox(height: 20),
             const Center(
-              child: CircularProgressIndicator(color: kBlue),
+              child: CircularProgressIndicator(
+                color: kBlue,
+              ),
             ),
           ],
+
           const SizedBox(height: 24),
           _trustDisclosureCard(),
         ],
@@ -907,7 +1231,10 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [kBlue, Color(0xFF274A9A)],
+          colors: [
+            kBlue,
+            Color(0xFF274A9A),
+          ],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
@@ -916,7 +1243,11 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
       child: const Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.video_call_rounded, color: kGold, size: 42),
+          Icon(
+            Icons.video_call_rounded,
+            color: kGold,
+            size: 42,
+          ),
           SizedBox(height: 12),
           Text(
             'Private video rooms',
@@ -931,7 +1262,11 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
             'For prayer, counselling, or small group fellowship. '
             'Only people you invite can join — and the host approves '
             'every guest before they enter.',
-            style: TextStyle(color: Colors.white70, height: 1.5, fontSize: 13),
+            style: TextStyle(
+              color: Colors.white70,
+              height: 1.5,
+              fontSize: 13,
+            ),
           ),
         ],
       ),
@@ -939,24 +1274,35 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
   }
 
   Widget _trustDisclosureCard() {
-    final relayHost = Uri.tryParse(_workerUrl)?.host ?? 'relay';
+    final relayHost =
+        Uri.tryParse(_workerUrl)?.host ?? 'relay';
+
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: const Color(0xFFF0F2F7),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: kBlue.withValues(alpha: 0.25)),
+        border: Border.all(
+          color: kBlue.withValues(alpha: 0.25),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Row(
             children: [
-              Icon(Icons.lock_outline, color: kBlue, size: 18),
+              Icon(
+                Icons.lock_outline,
+                color: kBlue,
+                size: 18,
+              ),
               SizedBox(width: 8),
               Text(
                 'How private rooms work',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 13,
+                ),
               ),
             ],
           ),
@@ -966,7 +1312,10 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
             '• The host approves each guest before they enter.\n'
             '• Media is relayed through $relayHost.\n'
             '• Not end-to-end encrypted. Do not use for emergencies.',
-            style: const TextStyle(fontSize: 12, height: 1.5),
+            style: const TextStyle(
+              fontSize: 12,
+              height: 1.5,
+            ),
           ),
         ],
       ),
@@ -1025,7 +1374,10 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         icon: Icon(icon),
         label: Text(
           label,
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+          style: const TextStyle(
+            fontWeight: FontWeight.bold,
+            fontSize: 16,
+          ),
         ),
         style: ElevatedButton.styleFrom(
           backgroundColor: kBlue,
@@ -1050,11 +1402,17 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         icon: Icon(icon),
         label: Text(
           label,
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+          style: const TextStyle(
+            fontWeight: FontWeight.bold,
+            fontSize: 16,
+          ),
         ),
         style: OutlinedButton.styleFrom(
           foregroundColor: kBlue,
-          side: const BorderSide(color: kBlue, width: 1.5),
+          side: const BorderSide(
+            color: kBlue,
+            width: 1.5,
+          ),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(13),
           ),
@@ -1063,9 +1421,9 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
     );
   }
 
-  // ----------------------------------------------------------
-  // UI: IN-ROOM
-  // ----------------------------------------------------------
+  // ==========================================================
+  // IN-ROOM UI
+  // ==========================================================
 
   Widget _buildInRoom() {
     return Column(
@@ -1078,11 +1436,12 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
 
   Widget _buildRoomBody() {
     if (!_connected) {
-      return const Center(child: CircularProgressIndicator(color: kBlue));
+      return const Center(
+        child: CircularProgressIndicator(color: kBlue),
+      );
     }
 
-    if (_isHost) return _buildHostRoom();
-    return _buildGuestRoom();
+    return _isHost ? _buildHostRoom() : _buildGuestRoom();
   }
 
   Widget _buildHostRoom() {
@@ -1106,25 +1465,21 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
   }
 
   Widget _buildGuestRoom() {
-    return Stack(
-      children: [
-        SingleChildScrollView(
-          padding: const EdgeInsets.all(17),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _roomHeader(isHost: false),
-              const SizedBox(height: 16),
-              if (_admitted)
-                _guestAdmittedCard()
-              else
-                _guestWaitingCard(),
-              const SizedBox(height: 16),
-              _guestParticipantsCard(),
-            ],
-          ),
-        ),
-      ],
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(17),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _roomHeader(isHost: false),
+          const SizedBox(height: 16),
+          if (_admitted)
+            _guestAdmittedCard()
+          else
+            _guestWaitingCard(),
+          const SizedBox(height: 16),
+          _guestParticipantsCard(),
+        ],
+      ),
     );
   }
 
@@ -1132,14 +1487,18 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: isHost ? kBlue : const Color(0xFFEAF5EE),
+        color: isHost
+            ? kBlue
+            : const Color(0xFFEAF5EE),
         borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
         children: [
           Icon(
             isHost ? Icons.shield : Icons.headphones,
-            color: isHost ? kGold : Colors.green.shade700,
+            color: isHost
+                ? kGold
+                : Colors.green.shade700,
             size: 28,
           ),
           const SizedBox(width: 12),
@@ -1148,9 +1507,13 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  isHost ? 'Hosting' : (_admitted ? 'In room' : 'Waiting'),
+                  isHost
+                      ? 'Hosting'
+                      : (_admitted ? 'In room' : 'Waiting'),
                   style: TextStyle(
-                    color: isHost ? Colors.white : Colors.green.shade900,
+                    color: isHost
+                        ? Colors.white
+                        : Colors.green.shade900,
                     fontWeight: FontWeight.bold,
                     fontSize: 15,
                   ),
@@ -1158,7 +1521,9 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
                 Text(
                   _currentRoom,
                   style: TextStyle(
-                    color: isHost ? Colors.white70 : Colors.green.shade900,
+                    color: isHost
+                        ? Colors.white70
+                        : Colors.green.shade900,
                     fontSize: 11,
                     fontFamily: 'monospace',
                   ),
@@ -1170,7 +1535,11 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
           if (_locked)
             const Padding(
               padding: EdgeInsets.only(left: 6),
-              child: Icon(Icons.lock, color: kGold, size: 20),
+              child: Icon(
+                Icons.lock,
+                color: kGold,
+                size: 20,
+              ),
             ),
           if (_countdown.isNotEmpty)
             Padding(
@@ -1178,7 +1547,9 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
               child: Text(
                 _countdown,
                 style: TextStyle(
-                  color: isHost ? Colors.white : Colors.green.shade900,
+                  color: isHost
+                      ? Colors.white
+                      : Colors.green.shade900,
                   fontWeight: FontWeight.bold,
                   fontSize: 12,
                 ),
@@ -1195,14 +1566,19 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: kBlue.withValues(alpha: 0.15)),
+        border: Border.all(
+          color: kBlue.withValues(alpha: 0.15),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
             'Share this code only with people you trust',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 13,
+            ),
           ),
           const SizedBox(height: 8),
           Container(
@@ -1236,7 +1612,10 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
               Expanded(
                 child: OutlinedButton.icon(
                   onPressed: _copyShareText,
-                  icon: const Icon(Icons.share_outlined, size: 18),
+                  icon: const Icon(
+                    Icons.share_outlined,
+                    size: 18,
+                  ),
                   label: const Text('Copy invite'),
                 ),
               ),
@@ -1263,12 +1642,17 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
               const SizedBox(width: 8),
               const Text(
                 'Waiting to join',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                ),
               ),
               const Spacer(),
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 3,
+                ),
                 decoration: BoxDecoration(
                   color: _waitingGuests.isEmpty
                       ? Colors.grey.shade200
@@ -1291,13 +1675,20 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
               padding: EdgeInsets.symmetric(vertical: 8),
               child: Text(
                 'No one is waiting right now.',
-                style: TextStyle(color: Colors.black54, fontSize: 12),
+                style: TextStyle(
+                  color: Colors.black54,
+                  fontSize: 12,
+                ),
               ),
             )
           else
-            ..._waitingGuests.map((g) {
-              final id = g['identity']?.toString() ?? '';
-              final name = g['displayName']?.toString() ?? id;
+            ..._waitingGuests.map((guest) {
+              final identity =
+                  guest['identity']?.toString() ?? '';
+
+              final name =
+                  guest['displayName']?.toString() ?? identity;
+
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Row(
@@ -1306,7 +1697,9 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
                       radius: 16,
                       backgroundColor: const Color(0xFFEAF0FF),
                       child: Text(
-                        name.isNotEmpty ? name[0].toUpperCase() : '?',
+                        name.isNotEmpty
+                            ? name[0].toUpperCase()
+                            : '?',
                         style: const TextStyle(
                           color: kBlue,
                           fontWeight: FontWeight.bold,
@@ -1320,10 +1713,12 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
                         children: [
                           Text(
                             name,
-                            style: const TextStyle(fontWeight: FontWeight.w600),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                           Text(
-                            id,
+                            identity,
                             style: const TextStyle(
                               fontSize: 10,
                               color: Colors.black54,
@@ -1335,11 +1730,11 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
                       ),
                     ),
                     TextButton(
-                      onPressed: () => _declineGuest(id),
+                      onPressed: () => _declineGuest(identity),
                       child: const Text('Decline'),
                     ),
                     FilledButton(
-                      onPressed: () => _admitGuest(id),
+                      onPressed: () => _admitGuest(identity),
                       child: const Text('Admit'),
                     ),
                   ],
@@ -1352,8 +1747,11 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
   }
 
   Widget _hostParticipantsCard() {
-    final remotes = _room?.remoteParticipants.values.toList() ?? [];
+    final remotes =
+        _room?.remoteParticipants.values.toList() ?? [];
+
     final local = _room?.localParticipant;
+
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -1365,11 +1763,17 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         children: [
           Row(
             children: [
-              const Icon(Icons.people_alt_outlined, color: kBlue),
+              const Icon(
+                Icons.people_alt_outlined,
+                color: kBlue,
+              ),
               const SizedBox(width: 8),
               const Text(
                 'In this room',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                ),
               ),
               const Spacer(),
               Text(
@@ -1387,20 +1791,27 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
             subtitle: 'You • HOST',
             isHost: true,
             isLocal: true,
-            mic: local?.isMicrophoneEnabled ?? _microphoneEnabled,
+            mic: local?.isMicrophoneEnabled() ??
+                _microphoneEnabled,
           ),
-          ...remotes.map((p) {
-            final isHostP = _isHostMetadata(p.metadata);
+          ...remotes.map((participant) {
+            final isHostParticipant =
+                _isHostMetadata(participant.metadata);
+
             return Padding(
               padding: const EdgeInsets.only(top: 8),
               child: _participantRow(
-                name: p.name.isNotEmpty ? p.name : p.identity,
-                subtitle: p.identity,
-                isHost: isHostP,
-                mic: p.isMicrophoneEnabled,
-                onRemove: isHostP
+                name: participant.name.isNotEmpty
+                    ? participant.name
+                    : participant.identity,
+                subtitle: participant.identity,
+                isHost: isHostParticipant,
+                mic: participant.isMicrophoneEnabled(),
+                onRemove: isHostParticipant
                     ? null
-                    : () => _removeParticipant(p.identity),
+                    : () => _removeParticipant(
+                          participant.identity,
+                        ),
               ),
             );
           }),
@@ -1416,29 +1827,32 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         color: Colors.white,
         borderRadius: BorderRadius.circular(14),
       ),
-      child: Column(
+      child: Row(
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _toggleLock,
-                  icon: Icon(_locked ? Icons.lock_open : Icons.lock),
-                  label: Text(_locked ? 'Unlock' : 'Lock'),
-                ),
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: _toggleLock,
+              icon: Icon(
+                _locked ? Icons.lock_open : Icons.lock,
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _endRoomForEveryone,
-                  icon: const Icon(Icons.call_end, color: Colors.red),
-                  label: const Text(
-                    'End room',
-                    style: TextStyle(color: Colors.red),
-                  ),
-                ),
+              label: Text(
+                _locked ? 'Unlock' : 'Lock',
               ),
-            ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: _endRoomForEveryone,
+              icon: const Icon(
+                Icons.call_end,
+                color: Colors.red,
+              ),
+              label: const Text(
+                'End room',
+                style: TextStyle(color: Colors.red),
+              ),
+            ),
           ),
         ],
       ),
@@ -1451,27 +1865,39 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: kBlue.withValues(alpha: 0.15)),
+        border: Border.all(
+          color: kBlue.withValues(alpha: 0.15),
+        ),
       ),
-      child: Column(
+      child: const Column(
         children: [
-          const SizedBox(
+          SizedBox(
             height: 24,
             width: 24,
-            child: CircularProgressIndicator(strokeWidth: 2, color: kBlue),
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: kBlue,
+            ),
           ),
-          const SizedBox(height: 14),
-          const Text(
+          SizedBox(height: 14),
+          Text(
             'Waiting for the host to admit you',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 15,
+            ),
             textAlign: TextAlign.center,
           ),
-          const SizedBox(height: 6),
-          const Text(
-            'Your camera and microphone stay off until the host approves '
-            'your request.',
+          SizedBox(height: 6),
+          Text(
+            'Your camera and microphone stay off until '
+            'the host approves your request.',
             textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.black54, fontSize: 12, height: 1.4),
+            style: TextStyle(
+              color: Colors.black54,
+              fontSize: 12,
+              height: 1.4,
+            ),
           ),
         ],
       ),
@@ -1485,22 +1911,30 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         color: const Color(0xFFEAF5EE),
         borderRadius: BorderRadius.circular(14),
       ),
-      child: Column(
+      child: const Column(
         children: [
-          const Icon(Icons.check_circle, color: Colors.green, size: 34),
-          const SizedBox(height: 6),
-          const Text(
+          Icon(
+            Icons.check_circle,
+            color: Colors.green,
+            size: 34,
+          ),
+          SizedBox(height: 6),
+          Text(
             'You are in the room',
             style: TextStyle(
               fontWeight: FontWeight.bold,
               color: Colors.green,
             ),
           ),
-          const SizedBox(height: 6),
+          SizedBox(height: 6),
           Text(
-            'You joined as a listener. The host controls the microphone.',
+            'You joined as a listener. You can use your '
+            'microphone and camera when permitted.',
             textAlign: TextAlign.center,
-            style: const TextStyle(color: Colors.black54, fontSize: 12),
+            style: TextStyle(
+              color: Colors.black54,
+              fontSize: 12,
+            ),
           ),
         ],
       ),
@@ -1508,7 +1942,9 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
   }
 
   Widget _guestParticipantsCard() {
-    final remotes = _room?.remoteParticipants.values.toList() ?? [];
+    final remotes =
+        _room?.remoteParticipants.values.toList() ?? [];
+
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -1520,11 +1956,17 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         children: [
           Row(
             children: [
-              const Icon(Icons.people_alt_outlined, color: kBlue),
+              const Icon(
+                Icons.people_alt_outlined,
+                color: kBlue,
+              ),
               const SizedBox(width: 8),
               const Text(
                 'People here',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                ),
               ),
               const Spacer(),
               Text(
@@ -1543,15 +1985,21 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
             mic: _microphoneEnabled,
             isLocal: true,
           ),
-          ...remotes.map((p) {
-            final isHostP = _isHostMetadata(p.metadata);
+          ...remotes.map((participant) {
+            final isHostParticipant =
+                _isHostMetadata(participant.metadata);
+
             return Padding(
               padding: const EdgeInsets.only(top: 8),
               child: _participantRow(
-                name: p.name.isNotEmpty ? p.name : p.identity,
-                subtitle: isHostP ? 'Host' : p.identity,
-                isHost: isHostP,
-                mic: p.isMicrophoneEnabled,
+                name: participant.name.isNotEmpty
+                    ? participant.name
+                    : participant.identity,
+                subtitle: isHostParticipant
+                    ? 'Host'
+                    : participant.identity,
+                isHost: isHostParticipant,
+                mic: participant.isMicrophoneEnabled(),
               ),
             );
           }),
@@ -1572,9 +2020,13 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
       children: [
         CircleAvatar(
           radius: 16,
-          backgroundColor: isHost ? kBlue : const Color(0xFFEAF0FF),
+          backgroundColor: isHost
+              ? kBlue
+              : const Color(0xFFEAF0FF),
           child: Text(
-            name.isNotEmpty ? name[0].toUpperCase() : '?',
+            name.isNotEmpty
+                ? name[0].toUpperCase()
+                : '?',
             style: TextStyle(
               color: isHost ? kGold : kBlue,
               fontWeight: FontWeight.bold,
@@ -1591,19 +2043,28 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
                   Flexible(
                     child: Text(
                       name,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w600,
+                      ),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
                   if (isHost) ...[
                     const SizedBox(width: 6),
-                    const Icon(Icons.star, color: kGold, size: 14),
+                    const Icon(
+                      Icons.star,
+                      color: kGold,
+                      size: 14,
+                    ),
                   ],
                   if (isLocal) ...[
                     const SizedBox(width: 6),
                     const Text(
                       '(you)',
-                      style: TextStyle(fontSize: 11, color: Colors.black54),
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.black54,
+                      ),
                     ),
                   ],
                 ],
@@ -1629,7 +2090,10 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
           const SizedBox(width: 6),
           IconButton(
             onPressed: onRemove,
-            icon: const Icon(Icons.person_remove, color: Colors.red),
+            icon: const Icon(
+              Icons.person_remove,
+              color: Colors.red,
+            ),
             tooltip: 'Remove',
           ),
         ],
@@ -1639,43 +2103,62 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
 
   bool _isHostMetadata(String? metadata) {
     if (metadata == null || metadata.isEmpty) return false;
+
     try {
-      final m = jsonDecode(metadata);
-      return m is Map && m['role'] == 'host';
+      final decoded = jsonDecode(metadata);
+
+      return decoded is Map && decoded['role'] == 'host';
     } catch (_) {
       return false;
     }
   }
 
-  // ----------------------------------------------------------
-  // UI: BOTTOM BAR
-  // ----------------------------------------------------------
+  // ==========================================================
+  // BOTTOM CONTROL BAR
+  // ==========================================================
 
   Widget _buildBottomBar() {
     final canUseMedia = _connected && _admitted;
+
     return SafeArea(
       top: false,
       child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+        padding: const EdgeInsets.symmetric(
+          vertical: 10,
+          horizontal: 12,
+        ),
         color: Colors.black87,
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
             _controlButton(
-              icon: _microphoneEnabled ? Icons.mic : Icons.mic_off,
-              label: _microphoneEnabled ? 'Mute' : 'Unmute',
-              onPressed: canUseMedia ? _toggleMicrophone : null,
+              icon: _microphoneEnabled
+                  ? Icons.mic
+                  : Icons.mic_off,
+              label: _microphoneEnabled
+                  ? 'Mute'
+                  : 'Unmute',
+              onPressed:
+                  canUseMedia ? _toggleMicrophone : null,
             ),
-            if (_isHost)
+            if (_isHost || _admitted)
               _controlButton(
-                icon: _cameraEnabled ? Icons.videocam : Icons.videocam_off,
-                label: _cameraEnabled ? 'Cam off' : 'Cam on',
-                onPressed: canUseMedia ? _toggleCamera : null,
+                icon: _cameraEnabled
+                    ? Icons.videocam
+                    : Icons.videocam_off,
+                label: _cameraEnabled
+                    ? 'Cam off'
+                    : 'Cam on',
+                onPressed:
+                    canUseMedia ? _toggleCamera : null,
               ),
             _controlButton(
-              icon: _speakerOn ? Icons.volume_up : Icons.volume_off,
+              icon: _speakerOn
+                  ? Icons.volume_up
+                  : Icons.volume_off,
               label: 'Speaker',
-              onPressed: canUseMedia ? _toggleSpeaker : null,
+              onPressed:
+                  canUseMedia ? _toggleSpeaker : null,
             ),
             _controlButton(
               icon: Icons.call_end,
@@ -1696,6 +2179,7 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
     Color? color,
   }) {
     final enabled = onPressed != null;
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1713,7 +2197,9 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
             ),
             child: Icon(
               icon,
-              color: enabled ? Colors.white : Colors.white38,
+              color: enabled
+                  ? Colors.white
+                  : Colors.white38,
               size: 22,
             ),
           ),
@@ -1722,7 +2208,9 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         Text(
           label,
           style: TextStyle(
-            color: enabled ? Colors.white : Colors.white38,
+            color: enabled
+                ? Colors.white
+                : Colors.white38,
             fontSize: 10,
           ),
         ),
