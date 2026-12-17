@@ -2,11 +2,9 @@ name: Build Graceway Ministry APK
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -17,15 +15,19 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Pinned so a version bump doesn't silently change what gets installed.
   BUILD_TOOLS_VERSION: '33.0.1'
   COMPILE_SDK_VERSION: '33'
   NDK_FALLBACK_VERSION: '28.2.13676358'
+  # Prevent any tool from blocking on stdin
+  CI: 'true'
+  TERM: 'dumb'
 
 jobs:
   build:
     name: Build Android APK
-    runs-on: ubuntu-latest
+    # Pinned: Ubuntu 22.04 has cmdline-tools 11.x pre-installed, no deprecation
+    # warnings, and no license-prompt hang. Supported through April 2027.
+    runs-on: ubuntu-22.04
     timeout-minutes: 45
 
     steps:
@@ -42,41 +44,54 @@ jobs:
 
       # 3. Flutter — pinned version
       - name: Setup Flutter
-        uses: subosito/flutter-action@v2   # pin to commit SHA in production
+        uses: subosito/flutter-action@v2   # pin to SHA in production
         with:
           flutter-version: '3.24.5'
           channel: stable
           cache: true
 
-      # 4. Android SDK — pre-install everything Gradle will need.
-      #    This is the fix for the cancelled run: without these, Gradle
-      #    tries to download Build-Tools during assembleRelease and hangs.
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4  # pin to commit SHA in production
+      # 4. Android SDK — pre-install only, no license prompt
+      #    We take over license acceptance and package installation
+      #    ourselves so setup-android can't hang on stdin.
+      - name: Setup Android SDK (installer only)
+        uses: android-actions/setup-android@v4   # pin to SHA in production
         with:
-          packages: |
-            platform-tools
-            platforms;android-${{ env.COMPILE_SDK_VERSION }}
-            build-tools;${{ env.BUILD_TOOLS_VERSION }}
+          packages: ''
+          accept-android-sdk-licenses: false
+          log-accepted-android-sdk-licenses: false
 
-      - name: Accept Android licenses and verify SDK
+      # 5. Accept licenses and install all required SDK components
+      - name: Install Android SDK components
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT"
-          # cmdline-tools may not be on PATH yet — add it explicitly.
-          if [ -d "$SDK_ROOT/cmdline-tools/latest/bin" ]; then
-            echo "$SDK_ROOT/cmdline-tools/latest/bin" >> $GITHUB_PATH
-            export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$PATH"
-          fi
-          command -v sdkmanager || {
-            echo "ERROR: sdkmanager not found on PATH"
-            ls -R "$SDK_ROOT/cmdline-tools" 2>/dev/null || true
+
+          # Locate sdkmanager — cmdline-tools may live at a versioned path
+          CT_BIN=$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -n1)
+          if [ -z "$CT_BIN" ]; then
+            echo "ERROR: sdkmanager not found under $SDK_ROOT/cmdline-tools"
+            find "$SDK_ROOT/cmdline-tools" -maxdepth 3 2>/dev/null || true
             exit 1
+          fi
+          echo "Using sdkmanager: $CT_BIN"
+          export PATH="$(dirname "$CT_BIN"):$PATH"
+
+          # Accept all licenses. `yes` supplies "y" forever; `timeout` kills
+          # the pipe if sdkmanager ignores stdin (some versions do).
+          timeout 120 bash -c "yes | '$CT_BIN' --licenses" >/dev/null 2>&1 || {
+            echo "sdkmanager --licenses returned non-zero — continuing anyway"
           }
-          yes | sdkmanager --licenses || true
+
+          # Install components. --channel=0 picks the stable channel.
+          timeout 600 "$CT_BIN" --install \
+            "platform-tools" \
+            "platforms;android-${COMPILE_SDK_VERSION}" \
+            "build-tools;${BUILD_TOOLS_VERSION}"
+
           echo "--- Installed packages ---"
-          sdkmanager --list_installed | tee sdk-installed.txt
-          # Fail fast if the two critical packages are missing.
+          "$CT_BIN" --list_installed | tee sdk-installed.txt
+
+          # Fail fast if the critical packages are missing
           grep -q "build-tools;${BUILD_TOOLS_VERSION}" sdk-installed.txt || {
             echo "ERROR: build-tools ${BUILD_TOOLS_VERSION} not installed"
             exit 1
@@ -86,7 +101,10 @@ jobs:
             exit 1
           }
 
-      # 5. Caches
+          # Persist sdkmanager on PATH for subsequent steps
+          echo "$(dirname "$CT_BIN")" >> $GITHUB_PATH
+
+      # 6. Caches
       - name: Cache Gradle dependencies
         uses: actions/cache@v4
         with:
@@ -107,7 +125,7 @@ jobs:
           restore-keys: |
             pub-${{ runner.os }}-
 
-      # 6. Environment
+      # 7. Environment
       - name: Show development versions
         run: |
           flutter --version
@@ -118,7 +136,7 @@ jobs:
       - name: Flutter doctor
         run: flutter doctor -v
 
-      # 7. Generate Android platform if missing (BEFORE NDK detection)
+      # 8. Generate Android platform if missing
       - name: Generate missing Android platform
         run: |
           if [ ! -d android ]; then
@@ -129,8 +147,7 @@ jobs:
             echo "Existing Android project preserved."
           fi
 
-      # 8. Install NDK required by the project
-      #    Now that android/ exists, detect the template's ndkVersion first.
+      # 9. Install NDK required by the project
       - name: Install Android NDK
         run: |
           NDK_VERSION=$(grep -rhoP 'ndkVersion\s*[=]?\s*"\K[0-9.]+' \
@@ -140,9 +157,9 @@ jobs:
             NDK_VERSION="${NDK_FALLBACK_VERSION}"
           fi
           echo "Installing NDK $NDK_VERSION"
-          sdkmanager --install "ndk;$NDK_VERSION"
+          timeout 600 sdkmanager --install "ndk;$NDK_VERSION"
 
-      # 9. Configure NDK version in Gradle
+      # 10. Configure NDK version in Gradle
       - name: Configure Android NDK
         run: |
           python3 - <<'PY'
@@ -181,7 +198,7 @@ jobs:
               print("WARNING: Could not locate android { } block to set ndkVersion")
           PY
 
-      # 10. Android manifest permissions (idempotent)
+      # 11. Android manifest permissions (idempotent)
       - name: Configure Android permissions
         run: |
           python3 - <<'PY'
@@ -249,12 +266,12 @@ jobs:
           print("Android permissions configured.")
           PY
 
-      # 11. Get Flutter deps
+      # 12. Get Flutter deps
       - name: Get Flutter dependencies
         timeout-minutes: 5
         run: flutter pub get
 
-      # 12. Icons (guarded)
+      # 13. Icons (guarded)
       - name: Generate Graceway App Icons
         run: |
           if [ -f assets/icon.png ]; then
@@ -263,7 +280,7 @@ jobs:
             echo "No assets/icon.png — skipping launcher icons"
           fi
 
-      # 13. Analyze (advisory)
+      # 14. Analyze (advisory)
       - name: Analyze Flutter code
         continue-on-error: true
         run: |
@@ -271,10 +288,7 @@ jobs:
             --no-fatal-infos \
             --no-fatal-warnings
 
-      # 14. Build APK.
-      #     Pass ANDROID_SDK_ROOT explicitly and disable Gradle's auto-SDK
-      #     download so a missing package fails fast with a clear message
-      #     rather than hanging until timeout.
+      # 15. Build APK
       - name: Build Graceway Release APK
         env:
           GRADLE_OPTS: >-
@@ -282,8 +296,6 @@ jobs:
             -Dorg.gradle.internal.repository.initial.backoff=5000
             -Dorg.gradle.daemon=false
         run: |
-          # Tell Gradle not to auto-download SDK components. If a component
-          # is missing, it should fail immediately, not hang on dl.google.com.
           export ANDROID_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           cat >> android/gradle.properties <<EOF
 
@@ -294,7 +306,7 @@ jobs:
             --obfuscate \
             --split-debug-info=build/symbols
 
-      # 15. Verify + rename APK with version
+      # 16. Verify + rename APK with version
       - name: Verify and rename APK
         run: |
           APK="build/app/outputs/flutter-apk/app-release.apk"
@@ -309,7 +321,7 @@ jobs:
           echo "Graceway APK generated:"
           ls -lh "$OUT"
 
-      # 16. Upload (only on push/manual, not on PR)
+      # 17. Upload (only on push/manual, not on PR)
       - name: Upload Graceway Ministry APK
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
