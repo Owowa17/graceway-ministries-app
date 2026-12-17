@@ -1,3 +1,4 @@
+
 name: Build Graceway Ministry APK
 
 on:
@@ -17,8 +18,8 @@ concurrency:
 env:
   BUILD_TOOLS_VERSION: '33.0.1'
   COMPILE_SDK_VERSION: '33'
-  NDK_FALLBACK_VERSION: '28.2.13676358'
   MIN_SDK_VERSION: '23'
+  NDK_VERSION: '28.2.13676358'
   CI: 'true'
   TERM: 'dumb'
 
@@ -29,7 +30,8 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      # 1. Checkout
+
+      # 1. Checkout repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -40,61 +42,67 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # 3. Flutter — pinned version
+      # 3. Flutter
       - name: Setup Flutter
-        uses: subosito/flutter-action@v2   # pin to SHA in production
+        uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.24.5'
           channel: stable
           cache: true
 
-      # 4. Android SDK — installer only; we control license acceptance
-      - name: Setup Android SDK (installer only)
-        uses: android-actions/setup-android@v4   # pin to SHA in production
+      # 4. Android SDK setup
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
         with:
           packages: ''
           accept-android-sdk-licenses: false
           log-accepted-android-sdk-licenses: false
 
-      # 5. Accept licenses, install base components
-      - name: Install Android SDK base components
+      # 5. Install Android SDK platforms and build tools
+      # IMPORTANT: Android 31 is required by flutter_webrtc.
+      - name: Install Android SDK components
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT"
+          echo "Android SDK root: $SDK_ROOT"
 
-          CT_BIN=$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -n1)
+          CT_BIN=$(find "$SDK_ROOT/cmdline-tools" \
+            -type f -name sdkmanager 2>/dev/null | head -n1)
+
           if [ -z "$CT_BIN" ]; then
-            echo "ERROR: sdkmanager not found under $SDK_ROOT/cmdline-tools"
-            find "$SDK_ROOT/cmdline-tools" -maxdepth 3 2>/dev/null || true
+            echo "ERROR: sdkmanager not found."
             exit 1
           fi
-          echo "Using sdkmanager: $CT_BIN"
+
           export PATH="$(dirname "$CT_BIN"):$PATH"
 
-          timeout 120 bash -c "yes | '$CT_BIN' --licenses" >/dev/null 2>&1 || {
-            echo "sdkmanager --licenses returned non-zero — continuing anyway"
-          }
+          yes | "$CT_BIN" --licenses || true
 
-          timeout 600 "$CT_BIN" --install \
+          "$CT_BIN" --install \
             "platform-tools" \
-            "platforms;android-${COMPILE_SDK_VERSION}" \
-            "build-tools;${BUILD_TOOLS_VERSION}"
+            "platforms;android-31" \
+            "platforms;android-33" \
+            "build-tools;33.0.1"
 
-          echo "--- Installed packages ---"
-          "$CT_BIN" --list_installed | tee sdk-installed.txt
+          echo "--- Installed Android packages ---"
+          "$CT_BIN" --list_installed
 
-          grep -q "build-tools;${BUILD_TOOLS_VERSION}" sdk-installed.txt || {
-            echo "ERROR: build-tools ${BUILD_TOOLS_VERSION} not installed"
-            exit 1
-          }
-          grep -q "platforms;android-${COMPILE_SDK_VERSION}" sdk-installed.txt || {
-            echo "ERROR: platforms;android-${COMPILE_SDK_VERSION} not installed"
-            exit 1
-          }
+          INSTALLED=$("$CT_BIN" --list_installed)
 
-          echo "$(dirname "$CT_BIN")" >> $GITHUB_PATH
+          for PACKAGE in \
+            "platforms;android-31" \
+            "platforms;android-33" \
+            "build-tools;33.0.1"
+          do
+            if ! echo "$INSTALLED" | grep -qF "$PACKAGE"; then
+              echo "ERROR: Missing required package: $PACKAGE"
+              exit 1
+            fi
+            echo "Verified: $PACKAGE"
+          done
 
-      # 6. Caches
+          echo "Android SDK components installed successfully."
+
+      # 6. Cache Gradle dependencies
       - name: Cache Gradle dependencies
         uses: actions/cache@v4
         with:
@@ -105,7 +113,8 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
-      - name: Cache pub dependencies
+      # 7. Cache Flutter dependencies
+      - name: Cache Flutter dependencies
         uses: actions/cache@v4
         with:
           path: |
@@ -115,7 +124,7 @@ jobs:
           restore-keys: |
             pub-${{ runner.os }}-
 
-      # 7. Environment info
+      # 8. Environment information
       - name: Show development versions
         run: |
           flutter --version
@@ -123,11 +132,12 @@ jobs:
           java -version
           sdkmanager --version
 
+      # 9. Flutter doctor
       - name: Flutter doctor
         run: flutter doctor -v
 
-      # 8. Generate Android platform if missing
-      - name: Generate missing Android platform
+      # 10. Generate Android platform if missing
+      - name: Generate Android platform if missing
         run: |
           if [ ! -d android ]; then
             flutter create . \
@@ -137,111 +147,58 @@ jobs:
             echo "Existing Android project preserved."
           fi
 
-      # 9. Get Flutter deps — before SDK probing so ~/.pub-cache is populated
+      # 11. Get Flutter dependencies
       - name: Get Flutter dependencies
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: flutter pub get
 
-      # 10. DETECT + INSTALL every platform / build-tools version any plugin declares
-      - name: Detect and install plugin-required SDK components
+      # 12. Verify plugin-required Android SDK platforms
+      - name: Verify Android SDK requirements
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          CT_BIN=$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -n1)
-          if [ -z "$CT_BIN" ]; then
-            echo "ERROR: sdkmanager not found"
+
+          echo "Checking Android SDK platforms..."
+
+          for SDK in 31 33; do
+            if [ ! -d "$SDK_ROOT/platforms/android-$SDK" ]; then
+              echo "ERROR: Android SDK $SDK is missing."
+              exit 1
+            fi
+            echo "Found Android SDK $SDK"
+          done
+
+          if [ ! -d "$SDK_ROOT/build-tools/33.0.1" ]; then
+            echo "ERROR: Android build tools 33.0.1 missing."
             exit 1
           fi
-          export PATH="$(dirname "$CT_BIN"):$PATH"
 
-          echo "Scanning Gradle files for required compileSdk / buildTools versions…"
+          echo "All required SDK components verified."
 
-          GRADLE_GLOBS=(
-            "$HOME/.pub-cache/hosted/pub.dev/*/android/build.gradle"
-            "$HOME/.pub-cache/hosted/pub.dev/*/android/build.gradle.kts"
-            "$HOME/.pub-cache/hosted/pub.dev/*/*/android/build.gradle"
-            "$HOME/.pub-cache/hosted/pub.dev/*/*/android/build.gradle.kts"
-            "android/build.gradle"
-            "android/build.gradle.kts"
-            "android/app/build.gradle"
-            "android/app/build.gradle.kts"
-          )
-
-          COMPILE_SDKS=$(
-            grep -rhoP 'compileSdk(?:Version)?\s*[=]?\s*\K[0-9]+' \
-              "${GRADLE_GLOBS[@]}" 2>/dev/null | sort -u || true
-          )
-          BUILD_TOOLS=$(
-            grep -rhoP 'buildToolsVersion\s*[=]?\s*"?\K[0-9][0-9.]*' \
-              "${GRADLE_GLOBS[@]}" 2>/dev/null | sort -u || true
-          )
-
-          echo "Required compileSdk versions: ${COMPILE_SDKS:-none}"
-          echo "Required build-tools versions: ${BUILD_TOOLS:-none}"
-
-          INSTALL_LIST=""
-          INSTALLED=$("$CT_BIN" --list_installed 2>/dev/null || true)
-
-          add_pkg() {
-            local pkg="$1"
-            if echo "$INSTALLED" | grep -qF "$pkg"; then
-              echo "  already installed: $pkg"
-              return
-            fi
-            echo "  will install: $pkg"
-            INSTALL_LIST="$INSTALL_LIST $pkg"
-          }
-
-          add_pkg "platforms;android-${COMPILE_SDK_VERSION}"
-          add_pkg "build-tools;${BUILD_TOOLS_VERSION}"
-
-          for sdk in $COMPILE_SDKS; do
-            case "$sdk" in ''|*[!0-9]*) continue ;; esac
-            add_pkg "platforms;android-$sdk"
-          done
-
-          for bt in $BUILD_TOOLS; do
-            case "$bt" in ''|*[!0-9.]*) continue ;; esac
-            add_pkg "build-tools;$bt"
-          done
-
-          if [ -n "$INSTALL_LIST" ]; then
-            echo "Installing:$INSTALL_LIST"
-            timeout 900 "$CT_BIN" --install $INSTALL_LIST
-          else
-            echo "All required SDK components already installed."
-          fi
-
-          FINAL=$("$CT_BIN" --list_installed 2>/dev/null || true)
-          MISSING=0
-          for sdk in $COMPILE_SDKS; do
-            case "$sdk" in ''|*[!0-9]*) continue ;; esac
-            if ! echo "$FINAL" | grep -qF "platforms;android-$sdk"; then
-              echo "ERROR: platforms;android-$sdk still missing"
-              MISSING=1
-            fi
-          done
-          for bt in $BUILD_TOOLS; do
-            case "$bt" in ''|*[!0-9.]*) continue ;; esac
-            if ! echo "$FINAL" | grep -qF "build-tools;$bt"; then
-              echo "ERROR: build-tools;$bt still missing"
-              MISSING=1
-            fi
-          done
-          [ "$MISSING" = "0" ] || exit 1
-
-      # 11. Install NDK required by project
+      # 13. Install Android NDK
       - name: Install Android NDK
         run: |
-          NDK_VERSION=$(grep -rhoP 'ndkVersion\s*[=]?\s*"\K[0-9.]+' \
-            android/app/build.gradle* android/build.gradle* 2>/dev/null \
-            | head -n1 || true)
-          if [ -z "$NDK_VERSION" ]; then
-            NDK_VERSION="${NDK_FALLBACK_VERSION}"
-          fi
-          echo "Installing NDK $NDK_VERSION"
-          timeout 600 sdkmanager --install "ndk;$NDK_VERSION"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
 
-      # 12. Configure NDK version in Gradle (only if not already set)
+          CT_BIN=$(find "$SDK_ROOT/cmdline-tools" \
+            -type f -name sdkmanager 2>/dev/null | head -n1)
+
+          if [ -z "$CT_BIN" ]; then
+            echo "ERROR: sdkmanager not found."
+            exit 1
+          fi
+
+          echo "Installing NDK $NDK_VERSION"
+
+          "$CT_BIN" --install "ndk;$NDK_VERSION"
+
+          if [ ! -d "$SDK_ROOT/ndk/$NDK_VERSION" ]; then
+            echo "ERROR: NDK installation failed."
+            exit 1
+          fi
+
+          echo "NDK installation verified."
+
+      # 14. Configure Android NDK
       - name: Configure Android NDK
         run: |
           python3 - <<'PY'
@@ -249,118 +206,171 @@ jobs:
           from pathlib import Path
 
           version = "28.2.13676358"
-          files = [Path("android/app/build.gradle.kts"), Path("android/app/build.gradle")]
-          patched = False
+
+          files = [
+              Path("android/app/build.gradle.kts"),
+              Path("android/app/build.gradle"),
+          ]
+
+          found = False
+
           for path in files:
               if not path.exists():
                   continue
+
+              found = True
               content = path.read_text(encoding="utf-8")
-              if "ndkVersion" in content:
-                  print(f"NDK already set in {path} — skipping")
-                  patched = True
+
+              if re.search(r'ndkVersion\s*[= ]', content):
+                  print(f"NDK version already configured in {path}")
                   continue
+
               if path.suffix == ".kts":
-                  content, n = re.subn(r'(?m)^(\s*android\s*\{)',
-                                       r'\1\n    ndkVersion = "' + version + '"', content, count=1)
+                  pattern = r'(?m)^(\s*android\s*\{)'
+                  replacement = (
+                      r'\1\n    ndkVersion = "' + version + '"'
+                  )
               else:
-                  content, n = re.subn(r'(?m)^(\s*android\s*\{)',
-                                       r'\1\n    ndkVersion "' + version + '"', content, count=1)
-              if n:
-                  path.write_text(content, encoding="utf-8")
-                  print(f"NDK configured in {path}")
-                  patched = True
-          if not patched:
-              print("WARNING: Could not locate android { } block to set ndkVersion")
+                  pattern = r'(?m)^(\s*android\s*\{)'
+                  replacement = (
+                      r'\1\n    ndkVersion "' + version + '"'
+                  )
+
+              updated, count = re.subn(
+                  pattern, replacement, content, count=1
+              )
+
+              if count:
+                  path.write_text(updated, encoding="utf-8")
+                  print(f"Configured NDK in {path}")
+              else:
+                  print(f"WARNING: android block not found in {path}")
+
+          if not found:
+              raise SystemExit("ERROR: Android Gradle file not found.")
           PY
 
-      # 13. FIXED: raise minSdkVersion inside defaultConfig { }, not android { }.
-      #     Handles Groovy + Kotlin DSL, respects flutter.minSdkVersion if already ≥ 23.
+      # 15. Configure minSdkVersion
       - name: Configure minSdkVersion
-        env:
-          MIN_SDK: ${{ env.MIN_SDK_VERSION }}
         run: |
           python3 - <<'PY'
-          import os, re
+          import re
           from pathlib import Path
 
-          min_sdk = int(os.environ["MIN_SDK"])
+          MIN_SDK = 23
 
           def find_block(text, name):
-              """Return (start, end) indices of the `name { ... }` block, brace-matched."""
-              m = re.search(r'(?m)^\s*' + re.escape(name) + r'\s*\{', text)
-              if not m:
+              match = re.search(
+                  r'(?m)^\s*' + re.escape(name) + r'\s*\{',
+                  text
+              )
+
+              if not match:
                   return None
-              brace_start = m.end() - 1
+
+              start = match.start()
+              brace = text.find('{', match.start())
               depth = 0
-              i = brace_start
-              while i < len(text):
+
+              for i in range(brace, len(text)):
                   if text[i] == '{':
                       depth += 1
                   elif text[i] == '}':
                       depth -= 1
                       if depth == 0:
-                          return (m.start(), i + 1)
-                  i += 1
+                          return start, i + 1
+
               return None
 
-          for path in [Path("android/app/build.gradle.kts"), Path("android/app/build.gradle")]:
+          files = [
+              Path("android/app/build.gradle.kts"),
+              Path("android/app/build.gradle"),
+          ]
+
+          found = False
+
+          for path in files:
               if not path.exists():
                   continue
+
+              found = True
               content = path.read_text(encoding="utf-8")
               is_kts = path.suffix == ".kts"
 
               block = find_block(content, "defaultConfig")
+
               if not block:
-                  print(f"WARNING: no defaultConfig {{ }} block found in {path}")
+                  print(f"WARNING: defaultConfig missing in {path}")
                   continue
 
               start, end = block
-              block_text = content[start:end]
+              section = content[start:end]
 
-              # Match minSdk / minSdkVersion line inside defaultConfig.
-              line_re = (
-                  re.compile(r'(?m)^(\s*)minSdk\s*=\s*([^\s#]+)') if is_kts
-                  else re.compile(r'(?m)^(\s*)minSdkVersion\s+([^\s#]+)')
+              pattern = (
+                  r'(?m)^(\s*)minSdk\s*=\s*([^\s#]+)'
+                  if is_kts else
+                  r'(?m)^(\s*)minSdkVersion\s+([^\s#]+)'
               )
-              m = line_re.search(block_text)
 
-              if m:
-                  value_expr = m.group(2).strip()
-                  literal = int(value_expr) if value_expr.isdigit() else None
+              match = re.search(pattern, section)
 
-                  if literal is not None and literal >= min_sdk:
-                      print(f"minSdkVersion already {literal} in {path} — leaving alone")
+              if match:
+                  value = match.group(2).strip()
+
+                  if value.isdigit() and int(value) >= MIN_SDK:
+                      print(f"minSdk already sufficient in {path}")
                       continue
 
-                  if literal is None and 'flutter.minSdkVersion' in value_expr:
-                      # Flutter 3.24's flutter.minSdkVersion is 23 — trust it.
-                      print(f"minSdkVersion uses {value_expr} in {path} — trusting Flutter default")
+                  if "flutter.minSdkVersion" in value:
+                      print(f"Using Flutter minSdk setting in {path}")
                       continue
 
-                  new_value = f'minSdk = {min_sdk}' if is_kts else f'minSdkVersion {min_sdk}'
-                  new_line = f'{m.group(1)}{new_value}'
-                  new_block = block_text[:m.start()] + new_line + block_text[m.end():]
-                  content = content[:start] + new_block + content[end:]
-                  path.write_text(content, encoding="utf-8")
-                  print(f"Raised minSdkVersion to {min_sdk} in {path}")
+                  replacement = (
+                      f'minSdk = {MIN_SDK}'
+                      if is_kts else
+                      f'minSdkVersion {MIN_SDK}'
+                  )
+
+                  new_line = match.group(1) + replacement
+
+                  section = (
+                      section[:match.start()] +
+                      new_line +
+                      section[match.end():]
+                  )
+
               else:
-                  # No minSdk line — insert right after the defaultConfig opening brace.
-                  insert = f'        minSdk = {min_sdk}\n' if is_kts else f'        minSdkVersion {min_sdk}\n'
-                  brace_pos = content.find('{', start)
-                  content = content[:brace_pos + 1] + '\n' + insert + content[brace_pos + 1:]
-                  path.write_text(content, encoding="utf-8")
-                  print(f"Inserted minSdkVersion {min_sdk} into defaultConfig in {path}")
+                  brace = section.find("{")
+                  insertion = (
+                      f"\n        minSdk = {MIN_SDK}\n"
+                      if is_kts else
+                      f"\n        minSdkVersion {MIN_SDK}\n"
+                  )
+                  section = (
+                      section[:brace + 1] +
+                      insertion +
+                      section[brace + 1:]
+                  )
+
+              content = content[:start] + section + content[end:]
+              path.write_text(content, encoding="utf-8")
+
+              print(f"Configured minSdk {MIN_SDK} in {path}")
+
+          if not found:
+              raise SystemExit("ERROR: Android Gradle file not found.")
           PY
 
-      # 14. Android manifest permissions (idempotent)
+      # 16. Configure Android permissions
       - name: Configure Android permissions
         run: |
           python3 - <<'PY'
           from pathlib import Path
 
           path = Path("android/app/src/main/AndroidManifest.xml")
+
           if not path.exists():
-              raise SystemExit("ERROR: AndroidManifest.xml not found")
+              raise SystemExit("ERROR: AndroidManifest.xml not found.")
 
           content = path.read_text(encoding="utf-8")
 
@@ -378,10 +388,13 @@ jobs:
           ]
 
           additions = []
+
           for permission in permissions:
               marker = f'android:name="{permission}"'
               if marker not in content:
-                  additions.append(f'    <uses-permission android:name="{permission}" />')
+                  additions.append(
+                      f'    <uses-permission android:name="{permission}" />'
+                  )
 
           if 'android:name="android.permission.BLUETOOTH"' not in content:
               additions.append(
@@ -390,11 +403,15 @@ jobs:
                   'android:maxSdkVersion="30" />'
               )
 
-          for feature in ["android.hardware.camera", "android.hardware.camera.autofocus"]:
+          for feature in [
+              "android.hardware.camera",
+              "android.hardware.camera.autofocus"
+          ]:
               marker = f'android:name="{feature}"'
               if marker not in content:
                   additions.append(
-                      f'    <uses-feature android:name="{feature}" android:required="false" />'
+                      f'    <uses-feature android:name="{feature}" '
+                      'android:required="false" />'
                   )
 
           if "<queries>" not in content:
@@ -409,27 +426,29 @@ jobs:
 
           if additions:
               if "<application" not in content:
-                  raise SystemExit("ERROR: Application tag not found")
+                  raise SystemExit("ERROR: Application tag not found.")
+
               content = content.replace(
                   "<application",
                   "\n".join(additions) + "\n    <application",
                   1
               )
+
               path.write_text(content, encoding="utf-8")
 
           print("Android permissions configured.")
           PY
 
-      # 15. Icons
+      # 17. Generate Graceway app icons
       - name: Generate Graceway App Icons
         run: |
           if [ -f assets/icon.png ]; then
             dart run flutter_launcher_icons
           else
-            echo "No assets/icon.png — skipping launcher icons"
+            echo "No assets/icon.png — skipping launcher icons."
           fi
 
-      # 16. Analyze (advisory)
+      # 18. Analyze Flutter code
       - name: Analyze Flutter code
         continue-on-error: true
         run: |
@@ -437,7 +456,7 @@ jobs:
             --no-fatal-infos \
             --no-fatal-warnings
 
-      # 17. Build APK
+      # 19. Build release APK
       - name: Build Graceway Release APK
         env:
           GRADLE_OPTS: >-
@@ -446,31 +465,32 @@ jobs:
             -Dorg.gradle.daemon=false
         run: |
           export ANDROID_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          cat >> android/gradle.properties <<EOF
 
-          # Added by CI: do not auto-download SDK components
-          android.builder.sdkDownload=false
-          EOF
           flutter build apk --release \
             --obfuscate \
             --split-debug-info=build/symbols
 
-      # 18. Verify + rename APK with version
+      # 20. Verify and rename APK
       - name: Verify and rename APK
         run: |
           APK="build/app/outputs/flutter-apk/app-release.apk"
+
           if [ ! -f "$APK" ]; then
             echo "ERROR: APK file was not generated."
             ls -la build/app/outputs/flutter-apk/ 2>/dev/null || true
             exit 1
           fi
+
           VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: *//' | tr -d '\r')
+
           OUT="build/app/outputs/flutter-apk/graceway-${VERSION}.apk"
+
           mv "$APK" "$OUT"
-          echo "Graceway APK generated:"
+
+          echo "Graceway APK generated successfully:"
           ls -lh "$OUT"
 
-      # 19. Upload (only on push/manual, not on PR)
+      # 21. Upload APK artifact
       - name: Upload Graceway Ministry APK
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
