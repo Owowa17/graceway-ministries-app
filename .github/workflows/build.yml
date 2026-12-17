@@ -83,7 +83,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/gradle.properties') }}
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/gradle.properties', '**/*.toml') }}
           restore-keys: |
             gradle-${{ runner.os }}-
 
@@ -115,6 +115,138 @@ jobs:
           else
             echo "Existing Android project preserved."
           fi
+
+      # Automatically upgrade Android Gradle Plugin and wrapper.
+      - name: Upgrade Android Gradle Plugin and Gradle Wrapper
+        shell: bash
+        run: |
+          set -e
+
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          target = "8.10.1"
+          updated = []
+
+          # 1. Standard Gradle plugin declarations.
+          for path in [
+              Path("android/settings.gradle"),
+              Path("android/settings.gradle.kts"),
+          ]:
+              if not path.exists():
+                  continue
+
+              content = path.read_text(encoding="utf-8")
+              original = content
+
+              # id "com.android.application" version "8.x"
+              # id("com.android.application") version "8.x"
+              content = re.sub(
+                  r"""(id\s*\(?\s*["']com\.android\.application["']\s*\)?\s*version\s*["'])[^"']+(["'])""",
+                  rf"\g<1>{target}\2",
+                  content
+              )
+
+              # Also update a declared Android library plugin.
+              content = re.sub(
+                  r"""(id\s*\(?\s*["']com\.android\.library["']\s*\)?\s*version\s*["'])[^"']+(["'])""",
+                  rf"\g<1>{target}\2",
+                  content
+              )
+
+              if content != original:
+                  path.write_text(content, encoding="utf-8")
+                  updated.append(str(path))
+
+          # 2. Legacy root build.gradle classpath.
+          for path in [
+              Path("android/build.gradle"),
+              Path("android/build.gradle.kts"),
+          ]:
+              if not path.exists():
+                  continue
+
+              content = path.read_text(encoding="utf-8")
+              original = content
+
+              content = re.sub(
+                  r"(com\.android\.tools\.build:gradle:)[0-9.]+",
+                  rf"\g<1>{target}",
+                  content
+              )
+
+              if content != original:
+                  path.write_text(content, encoding="utf-8")
+                  updated.append(str(path))
+
+          # 3. Version catalog, if used.
+          catalog = Path("android/gradle/libs.versions.toml")
+
+          if catalog.exists():
+              content = catalog.read_text(encoding="utf-8")
+              original = content
+
+              content = re.sub(
+                  r'(?m)^(\s*agp\s*=\s*["'])[^"']+(["'])',
+                  rf"\g<1>{target}\2",
+                  content
+              )
+
+              if content != original:
+                  catalog.write_text(content, encoding="utf-8")
+                  updated.append(str(catalog))
+
+          if not updated:
+              raise SystemExit(
+                  "ERROR: No recognised AGP version declaration was "
+                  "updated. Check the Android Gradle configuration."
+              )
+
+          # 4. Upgrade the Gradle wrapper.
+          wrapper = Path(
+              "android/gradle/wrapper/gradle-wrapper.properties"
+          )
+
+          if not wrapper.exists():
+              raise SystemExit(
+                  "ERROR: Gradle wrapper properties file is missing."
+              )
+
+          content = wrapper.read_text(encoding="utf-8")
+
+          content, count = re.subn(
+              r"(?m)^distributionUrl=.*$",
+              "distributionUrl=https\\://services.gradle.org/"
+              "distributions/gradle-8.11.1-all.zip",
+              content
+          )
+
+          if count != 1:
+              raise SystemExit(
+                  "ERROR: Could not update Gradle distributionUrl."
+              )
+
+          wrapper.write_text(content, encoding="utf-8")
+
+          print("Updated Android Gradle Plugin to", target)
+          print("Updated Gradle wrapper to 8.11.1")
+          print("Updated files:")
+          for item in updated:
+              print(" -", item)
+
+          print("Gradle compatibility configuration completed.")
+          PY
+
+          echo "--- Android Gradle configuration ---"
+          grep -RnE 'com.android.application|com.android.tools.build:gradle|agp\s*=' \
+            android/settings.gradle* \
+            android/build.gradle* \
+            android/gradle/libs.versions.toml 2>/dev/null || true
+
+          echo "--- Gradle wrapper ---"
+          grep distributionUrl \
+            android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Get Flutter dependencies
         timeout-minutes: 10
@@ -192,7 +324,6 @@ jobs:
                       content
                   )
 
-          # Set minSdk in defaultConfig.
           block_match = re.search(
               r"(?m)^\s*defaultConfig\s*\{",
               content
@@ -290,8 +421,6 @@ jobs:
             echo "No assets/icon.png. Skipping icon generation."
           fi
 
-      # IMPORTANT:
-      # Dart errors must stop the workflow before Gradle starts.
       - name: Analyze Flutter code
         run: |
           flutter analyze \
