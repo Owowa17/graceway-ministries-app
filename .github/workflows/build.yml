@@ -15,18 +15,19 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # App-level defaults. Plugin-required platforms/build-tools are discovered
+  # dynamically after `flutter pub get` — see the "Detect and install
+  # plugin-required SDK components" step.
   BUILD_TOOLS_VERSION: '33.0.1'
   COMPILE_SDK_VERSION: '33'
   NDK_FALLBACK_VERSION: '28.2.13676358'
-  # Prevent any tool from blocking on stdin
+  MIN_SDK_VERSION: '23'
   CI: 'true'
   TERM: 'dumb'
 
 jobs:
   build:
     name: Build Android APK
-    # Pinned: Ubuntu 22.04 has cmdline-tools 11.x pre-installed, no deprecation
-    # warnings, and no license-prompt hang. Supported through April 2027.
     runs-on: ubuntu-22.04
     timeout-minutes: 45
 
@@ -50,9 +51,7 @@ jobs:
           channel: stable
           cache: true
 
-      # 4. Android SDK — pre-install only, no license prompt
-      #    We take over license acceptance and package installation
-      #    ourselves so setup-android can't hang on stdin.
+      # 4. Android SDK — installer only; we control license acceptance
       - name: Setup Android SDK (installer only)
         uses: android-actions/setup-android@v4   # pin to SHA in production
         with:
@@ -60,13 +59,12 @@ jobs:
           accept-android-sdk-licenses: false
           log-accepted-android-sdk-licenses: false
 
-      # 5. Accept licenses and install all required SDK components
-      - name: Install Android SDK components
+      # 5. Accept licenses, install base components
+      - name: Install Android SDK base components
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT"
 
-          # Locate sdkmanager — cmdline-tools may live at a versioned path
           CT_BIN=$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -n1)
           if [ -z "$CT_BIN" ]; then
             echo "ERROR: sdkmanager not found under $SDK_ROOT/cmdline-tools"
@@ -76,13 +74,10 @@ jobs:
           echo "Using sdkmanager: $CT_BIN"
           export PATH="$(dirname "$CT_BIN"):$PATH"
 
-          # Accept all licenses. `yes` supplies "y" forever; `timeout` kills
-          # the pipe if sdkmanager ignores stdin (some versions do).
           timeout 120 bash -c "yes | '$CT_BIN' --licenses" >/dev/null 2>&1 || {
             echo "sdkmanager --licenses returned non-zero — continuing anyway"
           }
 
-          # Install components. --channel=0 picks the stable channel.
           timeout 600 "$CT_BIN" --install \
             "platform-tools" \
             "platforms;android-${COMPILE_SDK_VERSION}" \
@@ -91,7 +86,6 @@ jobs:
           echo "--- Installed packages ---"
           "$CT_BIN" --list_installed | tee sdk-installed.txt
 
-          # Fail fast if the critical packages are missing
           grep -q "build-tools;${BUILD_TOOLS_VERSION}" sdk-installed.txt || {
             echo "ERROR: build-tools ${BUILD_TOOLS_VERSION} not installed"
             exit 1
@@ -101,7 +95,6 @@ jobs:
             exit 1
           }
 
-          # Persist sdkmanager on PATH for subsequent steps
           echo "$(dirname "$CT_BIN")" >> $GITHUB_PATH
 
       # 6. Caches
@@ -125,7 +118,7 @@ jobs:
           restore-keys: |
             pub-${{ runner.os }}-
 
-      # 7. Environment
+      # 7. Environment info
       - name: Show development versions
         run: |
           flutter --version
@@ -147,7 +140,119 @@ jobs:
             echo "Existing Android project preserved."
           fi
 
-      # 9. Install NDK required by the project
+      # 9. Get Flutter deps — before SDK probing so ~/.pub-cache is populated
+      - name: Get Flutter dependencies
+        timeout-minutes: 5
+        run: flutter pub get
+
+      # 10. DETECT + INSTALL every platform / build-tools version any plugin
+      #     declares. This is the fix for `android-31 not found` and any future
+      #     variant (android-32, android-34, build-tools;31.0.0, etc.).
+      - name: Detect and install plugin-required SDK components
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          CT_BIN=$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -n1)
+          if [ -z "$CT_BIN" ]; then
+            echo "ERROR: sdkmanager not found"
+            exit 1
+          fi
+          export PATH="$(dirname "$CT_BIN"):$PATH"
+
+          echo "Scanning Gradle files for required compileSdk / buildTools versions…"
+
+          # Search all plugin gradle files (published under pub-cache) plus
+          # the app's own gradle files, plus any nested sub-project modules.
+          GRADLE_GLOBS=(
+            "$HOME/.pub-cache/hosted/pub.dev/*/android/build.gradle"
+            "$HOME/.pub-cache/hosted/pub.dev/*/android/build.gradle.kts"
+            "$HOME/.pub-cache/hosted/pub.dev/*/*/android/build.gradle"
+            "$HOME/.pub-cache/hosted/pub.dev/*/*/android/build.gradle.kts"
+            "android/build.gradle"
+            "android/build.gradle.kts"
+            "android/app/build.gradle"
+            "android/app/build.gradle.kts"
+          )
+
+          # Collect all compileSdkVersion / compileSdk values (Groovy + Kotlin DSL)
+          COMPILE_SDKS=$(
+            grep -rhoP 'compileSdk(?:Version)?\s*[=]?\s*\K[0-9]+' \
+              "${GRADLE_GLOBS[@]}" 2>/dev/null | sort -u || true
+          )
+
+          # Collect all buildToolsVersion values
+          BUILD_TOOLS=$(
+            grep -rhoP 'buildToolsVersion\s*[=]?\s*"?\K[0-9][0-9.]*' \
+              "${GRADLE_GLOBS[@]}" 2>/dev/null | sort -u || true
+          )
+
+          echo "Required compileSdk versions: ${COMPILE_SDKS:-none}"
+          echo "Required build-tools versions: ${BUILD_TOOLS:-none}"
+
+          # Build the install list, skipping anything already installed
+          INSTALL_LIST=""
+          INSTALLED=$("$CT_BIN" --list_installed 2>/dev/null || true)
+
+          add_pkg() {
+            local pkg="$1"
+            if echo "$INSTALLED" | grep -qF "$pkg"; then
+              echo "  already installed: $pkg"
+              return
+            fi
+            echo "  will install: $pkg"
+            INSTALL_LIST="$INSTALL_LIST $pkg"
+          }
+
+          # Always ensure the app's baseline platform and build-tools are present
+          add_pkg "platforms;android-${COMPILE_SDK_VERSION}"
+          add_pkg "build-tools;${BUILD_TOOLS_VERSION}"
+
+          # Add any plugin-required compileSdk platforms
+          for sdk in $COMPILE_SDKS; do
+            case "$sdk" in
+              ''|*[!0-9]*) continue ;;
+            esac
+            add_pkg "platforms;android-$sdk"
+          done
+
+          # Add any plugin-required build-tools
+          for bt in $BUILD_TOOLS; do
+            case "$bt" in
+              ''|*[!0-9.]*) continue ;;
+            esac
+            add_pkg "build-tools;$bt"
+          done
+
+          if [ -n "$INSTALL_LIST" ]; then
+            echo "Installing:$INSTALL_LIST"
+            timeout 900 "$CT_BIN" --install $INSTALL_LIST
+          else
+            echo "All required SDK components already installed."
+          fi
+
+          # Final verification: every required platform must now be installed
+          FINAL=$("$CT_BIN" --list_installed 2>/dev/null || true)
+          MISSING=0
+          for sdk in $COMPILE_SDKS; do
+            case "$sdk" in
+              ''|*[!0-9]*) continue ;;
+            esac
+            if ! echo "$FINAL" | grep -qF "platforms;android-$sdk"; then
+              echo "ERROR: platforms;android-$sdk still missing"
+              MISSING=1
+            fi
+          done
+          for bt in $BUILD_TOOLS; do
+            case "$bt" in
+              ''|*[!0-9.]*) continue ;;
+            esac
+            if ! echo "$FINAL" | grep -qF "build-tools;$bt"; then
+              echo "ERROR: build-tools;$bt still missing"
+              MISSING=1
+            fi
+          done
+          [ "$MISSING" = "0" ] || exit 1
+
+      # 11. Install NDK required by project (detected from build.gradle)
       - name: Install Android NDK
         run: |
           NDK_VERSION=$(grep -rhoP 'ndkVersion\s*[=]?\s*"\K[0-9.]+' \
@@ -159,7 +264,7 @@ jobs:
           echo "Installing NDK $NDK_VERSION"
           timeout 600 sdkmanager --install "ndk;$NDK_VERSION"
 
-      # 10. Configure NDK version in Gradle
+      # 12. Configure NDK version in Gradle (only if not already set)
       - name: Configure Android NDK
         run: |
           python3 - <<'PY'
@@ -198,7 +303,58 @@ jobs:
               print("WARNING: Could not locate android { } block to set ndkVersion")
           PY
 
-      # 11. Android manifest permissions (idempotent)
+      # 13. Raise minSdkVersion to 23 if the template is still on Flutter's
+      #     default (21). livekit_client and permission_handler both require 23.
+      - name: Configure minSdkVersion
+        env:
+          MIN_SDK: ${{ env.MIN_SDK_VERSION }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+
+          min_sdk = os.environ["MIN_SDK"]
+          files = [
+              Path("android/app/build.gradle.kts"),
+              Path("android/app/build.gradle"),
+          ]
+          patched = False
+          for path in files:
+              if not path.exists():
+                  continue
+              content = path.read_text(encoding="utf-8")
+              if path.suffix == ".kts":
+                  pattern = re.compile(r'(?m)^(\s*)minSdk\s*=\s*.*$')
+                  repl = lambda m: f'{m.group(1)}minSdk = {min_sdk}'
+              else:
+                  pattern = re.compile(r'(?m)^(\s*)minSdkVersion\s+.*$')
+                  repl = lambda m: f'{m.group(1)}minSdkVersion {min_sdk}'
+
+              new_content, n = pattern.subn(repl, content)
+              if n:
+                  path.write_text(new_content, encoding="utf-8")
+                  print(f"minSdkVersion set to {min_sdk} in {path}")
+                  patched = True
+              else:
+                  # No minSdkVersion line — insert one inside android { }
+                  if path.suffix == ".kts":
+                      inject = f'    minSdk = {min_sdk}'
+                  else:
+                      inject = f'    minSdkVersion {min_sdk}'
+                  new_content, n2 = re.subn(
+                      r'(?m)^(\s*android\s*\{)',
+                      r'\1\n' + inject,
+                      content, count=1)
+                  if n2:
+                      path.write_text(new_content, encoding="utf-8")
+                      print(f"minSdkVersion inserted in {path}")
+                      patched = True
+
+          if not patched:
+              print("WARNING: Could not set minSdkVersion — check build.gradle manually")
+          PY
+
+      # 14. Android manifest permissions (idempotent)
       - name: Configure Android permissions
         run: |
           python3 - <<'PY'
@@ -266,12 +422,7 @@ jobs:
           print("Android permissions configured.")
           PY
 
-      # 12. Get Flutter deps
-      - name: Get Flutter dependencies
-        timeout-minutes: 5
-        run: flutter pub get
-
-      # 13. Icons (guarded)
+      # 15. Icons
       - name: Generate Graceway App Icons
         run: |
           if [ -f assets/icon.png ]; then
@@ -280,7 +431,7 @@ jobs:
             echo "No assets/icon.png — skipping launcher icons"
           fi
 
-      # 14. Analyze (advisory)
+      # 16. Analyze (advisory)
       - name: Analyze Flutter code
         continue-on-error: true
         run: |
@@ -288,7 +439,7 @@ jobs:
             --no-fatal-infos \
             --no-fatal-warnings
 
-      # 15. Build APK
+      # 17. Build APK
       - name: Build Graceway Release APK
         env:
           GRADLE_OPTS: >-
@@ -306,7 +457,7 @@ jobs:
             --obfuscate \
             --split-debug-info=build/symbols
 
-      # 16. Verify + rename APK with version
+      # 18. Verify + rename APK with version
       - name: Verify and rename APK
         run: |
           APK="build/app/outputs/flutter-apk/app-release.apk"
@@ -321,7 +472,7 @@ jobs:
           echo "Graceway APK generated:"
           ls -lh "$OUT"
 
-      # 17. Upload (only on push/manual, not on PR)
+      # 19. Upload (only on push/manual, not on PR)
       - name: Upload Graceway Ministry APK
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
