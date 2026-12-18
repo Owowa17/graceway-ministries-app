@@ -130,13 +130,21 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
       headers['Authorization'] = 'Bearer $token';
     }
 
-    final response = await http
-        .post(
-          Uri.parse('$workerUrl/$endpoint'),
-          headers: headers,
-          body: jsonEncode(data),
-        )
-        .timeout(const Duration(seconds: 25));
+    http.Response response;
+    try {
+      response = await http
+          .post(
+            Uri.parse('$workerUrl/$endpoint'),
+            headers: headers,
+            body: jsonEncode(data),
+          )
+          .timeout(const Duration(seconds: 25));
+    } catch (e) {
+      throw ApiException(
+        status: 0,
+        message: _friendlyError(e),
+      );
+    }
 
     Map<String, dynamic> result;
     try {
@@ -223,7 +231,8 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
       if (mounted) setState(() => _busy = false);
     }
   }
-      // ----------------------------------------------------------
+
+  // ----------------------------------------------------------
   // JOIN ROOM
   // ----------------------------------------------------------
 
@@ -268,7 +277,7 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         displayName: name,
       );
     } catch (e) {
-      _showError(_cleanError(e));
+      _showError(_friendlyError(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -428,7 +437,8 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         if (newStatus == 'waiting') {
           _message = 'Waiting for the host to admit you.';
         } else if (becameAdmitted) {
-          _message = 'The host admitted you. Connecting your microphone and camera…';
+          _message =
+              'The host admitted you. Connecting your microphone and camera…';
         }
       });
 
@@ -443,8 +453,6 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         await _handleRoomClosed('ended');
       } else if (e.status == 403) {
         await _handleRoomClosed('removed');
-      } else {
-        _showError(e.message);
       }
     } catch (_) {
       // A temporary network interruption must not destroy an active call.
@@ -455,10 +463,6 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
 
   Future<void> _refreshAccessToken() async {
     await _reconnectWithFreshToken();
-  }
-
-  Future<void> _reconnectAsAdmittedGuest() async {
-    await _reconnectWithFreshToken(showAdmissionMessage: true);
   }
 
   // One reconnection path is used for admission and expired tokens.
@@ -475,6 +479,13 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
     final wasHost = _isHost;
 
     try {
+      if (wasHost && _hostPin.isEmpty) {
+        throw Exception(
+          'Your host session cannot be renewed because the host PIN is '
+          'no longer available. Please leave and create a new meeting.',
+        );
+      }
+
       final request = <String, dynamic>{
         'roomName': roomName,
         'participantName': _identity,
@@ -484,18 +495,11 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         if (wasHost) 'broadcasterPin': _hostPin,
       };
 
-      if (wasHost && _hostPin.isEmpty) {
-        throw Exception(
-          'Your host session cannot be renewed because the host PIN is '
-          'no longer available. Please leave and create a new meeting.',
-        );
-      }
-
       final result = await _post('private_token', request);
       final serverUrl = _requiredString(result, 'serverUrl');
       final token = _requiredString(result, 'token');
-      final newStatus = result['status']?.toString() ??
-          (wasHost ? 'admitted' : _status);
+      final newStatus =
+          result['status']?.toString() ?? (wasHost ? 'admitted' : _status);
 
       final canPublish = wasHost || newStatus == 'admitted';
       if (canPublish) {
@@ -517,7 +521,7 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
       try {
         await newRoom.connect(serverUrl, token);
         if (canPublish) {
-                      await newRoom.localParticipant?.setMicrophoneEnabled(true);
+          await newRoom.localParticipant?.setMicrophoneEnabled(true);
         }
 
         if (!mounted) {
@@ -556,7 +560,7 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
       }
     } catch (e) {
       if (mounted) {
-        _showError('Could not reconnect: ${_cleanError(e)}');
+        _showError('Could not reconnect: ${_friendlyError(e)}');
       }
     } finally {
       _reconnecting = false;
@@ -654,7 +658,7 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
       await _refreshRoomStatus();
       return true;
     } catch (e) {
-      _showError(_cleanError(e));
+      _showError(_friendlyError(e));
       return false;
     }
   }
@@ -708,7 +712,7 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
       });
       _showMessage('Meeting ended.');
     } catch (e) {
-      _showError(_cleanError(e));
+      _showError(_friendlyError(e));
     }
   }
 
@@ -751,6 +755,22 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
   String _cleanError(Object error) {
     if (error is ApiException) return error.message;
     return error.toString().replaceFirst('Exception: ', '');
+  }
+
+  String _friendlyError(Object error) {
+    final raw = _cleanError(error);
+    if (raw.contains('SocketFailed') ||
+        raw.contains('Failed host lookup') ||
+        raw.contains('errno = 7') ||
+        raw.contains('No address associated') ||
+        raw.contains('Network is unreachable')) {
+      return 'Cannot reach the Graceway server. Check your internet connection '
+          'or disable VPN / Private DNS, then try again.';
+    }
+    if (raw.contains('TimeoutException')) {
+      return 'The connection timed out. Please check your network and try again.';
+    }
+    return raw;
   }
 
   void _showError(String message) {
@@ -895,7 +915,9 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
             ),
           ),
           const SizedBox(height: 24),
-                      TextField(
+          _sectionTitle('Start a private meeting'),
+          const SizedBox(height: 8),
+          TextField(
             controller: _pinController,
             obscureText: true,
             decoration: _inputDecoration('Host PIN', Icons.lock_outline),
@@ -1123,7 +1145,7 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
             bottom: 0,
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
-              color: Colors.black.withOpacity(0.65),
+              color: Colors.black.withValues(alpha: 0.65),
               child: Row(
                 children: [
                   const Icon(Icons.person, size: 14, color: Colors.white70),
@@ -1419,4 +1441,3 @@ class ApiException implements Exception {
   @override
   String toString() => 'ApiException($status): $message';
 }
-    
