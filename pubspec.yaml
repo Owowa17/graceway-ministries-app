@@ -5,8 +5,6 @@ publish_to: 'none'
 version: 1.0.0+1
 
 environment:
-  # Bumped from >=3.0.0: livekit_client 2.3+ and permission_handler 11.x
-  # both require Dart 3.3+ null-safety-sound generics to compile cleanly.
   sdk: '>=3.3.0 <4.0.0'
 
 dependencies:
@@ -17,24 +15,14 @@ dependencies:
   http: ^1.2.0
   url_launcher: ^6.2.6
 
-  # Bumped 0.9.36 -> 0.9.44. 0.9.36 has an Android build conflict with
-  # permission_handler 11.x (duplicate RequestPermissionsResultListener).
-  # 0.9.44 is the last stable 0.9.x before the 0.10 breaking API change.
+  # Radio / Daily Grace audio playback
   just_audio: ^0.9.44
 
-  # Bumped 2.1.0 -> 2.3.0.
-  # - RoomOptions(adaptiveStream, dynacast) constructor is stable in 2.3+
-  # - Hardware.instance.setSpeakerphoneOn(bool) is the 2.3+ API
-  # - Room.on<T>() typed event listeners are stable
+  # Graceway Radio — Live "Open Line" audio rooms
   livekit_client: ^2.3.0
-
   permission_handler: ^11.3.1
 
-  # Used by GracewayLiveConfig.load() for the relay-URL override.
-  # Remove only if you also remove GracewayLiveConfig.load() from main().
   shared_preferences: ^2.2.2
-
-  # 4.4.2 has a small perf improvement over 4.0.0; API is unchanged.
   uuid: ^4.4.2
 
 dev_dependencies:
@@ -48,7 +36,7 @@ flutter_launcher_icons:
   android: true
   ios: false
   image_path: "assets/icon.png"
-  min_sdk_android: 21
+  min_sdk_android: 23
 
 flutter:
   uses-material-design: true
