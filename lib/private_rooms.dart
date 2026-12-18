@@ -59,8 +59,6 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
   String _message = '';
   String? _error;
 
-  // Room access token from the most recent /private_token response.
-  // Required as Bearer for /private_status and all host actions.
   String _accessToken = '';
 
   bool _busy = false;
@@ -69,14 +67,9 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
   bool _micEnabled = false;
   bool _cameraEnabled = false;
   bool _speakerEnabled = true;
-
-  // Guard against overlapping reconnects on the waiting → admitted transition.
   bool _reconnecting = false;
 
   bool get _isHost => _role == 'host';
-
-  // Hosts are always considered admitted — the DO returns
-  // status:"active" for hosts, not "admitted".
   bool get _isAdmitted => _isHost || _status == 'admitted';
   bool get _isWaiting => _status == 'waiting';
 
@@ -136,8 +129,6 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
   // HTTP REQUESTS
   // ----------------------------------------------------------
 
-  /// Throws [ApiException] on HTTP errors with a `status` field so callers
-  /// can branch on 401 vs 403 vs 410.
   Future<Map<String, dynamic>> _post(
     String endpoint,
     Map<String, dynamic> data, {
@@ -394,7 +385,7 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
   Future<void> _refreshRoomStatus() async {
     if (!_connected || _room == null || _roomName.isEmpty) return;
     if (_accessToken.isEmpty) return;
-    if (_reconnecting) return; // avoid overlapping reconnects
+    if (_reconnecting) return;
 
     try {
       final result = await _post(
@@ -429,11 +420,7 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
       final becameAdmitted = wasWaiting && newStatus == 'admitted';
 
       setState(() {
-        // For hosts, the DO returns status:"active". Keep _status as
-        // "admitted" for UI purposes — `_isHost` short-circuits _isAdmitted,
-        // but keep _status consistent for readability.
         _status = newStatus;
-
         _locked = result['locked'] == true;
 
         if (_isHost) {
@@ -447,9 +434,6 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         }
       });
 
-      // ★ THE P0 FIX: guest must reconnect with a fresh token after
-      // being admitted. The waiting token's canPublish/canSubscribe
-      // were false, and LiveKit will not upgrade them mid-session.
       if (becameAdmitted) {
         await _reconnectAsAdmittedGuest();
       }
@@ -457,21 +441,17 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
       if (!mounted) return;
 
       if (e.status == 401) {
-        // Access token expired. Re-call /private_token to refresh.
         await _refreshAccessToken();
       } else if (e.status == 410) {
         await _handleRoomClosed('ended');
       } else if (e.status == 403) {
         await _handleRoomClosed('removed');
       }
-      // Other errors (429, 5xx, network) are transient — swallow.
     } catch (_) {
       // Transient network errors should not disconnect an active meeting.
     }
   }
 
-  /// Refresh the access token via /private_token. Used when the token
-  /// expires (401) or when transitioning from waiting → admitted.
   Future<void> _refreshAccessToken() async {
     if (_reconnecting || _identity.isEmpty || _participantSecret.isEmpty) return;
 
@@ -484,7 +464,6 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         'displayName': _displayName,
         'participantSecret': _participantSecret,
         'role': _isHost ? 'host' : 'guest',
-        // Hosts cannot refresh without re-entering the PIN — see note.
         if (_isHost) 'broadcasterPin': '',
       });
 
@@ -500,8 +479,6 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         }
       });
 
-      // If the status transitioned to admitted (or we were already
-      // admitted), reconnect the LiveKit session with the new token.
       if (newStatus == 'admitted' && !_isHost) {
         await _reconnectAsAdmittedGuest();
       }
@@ -518,15 +495,11 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
     }
   }
 
-  /// Disconnect the waiting LiveKit session and reconnect with a fresh
-  /// token obtained from /private_token. Called after admission.
   Future<void> _reconnectAsAdmittedGuest() async {
     if (_reconnecting) return;
     _reconnecting = true;
 
     try {
-      // 1. Call /private_token again — DO returns status:"admitted",
-      //    worker issues a fresh token with canPublish:true, canSubscribe:true.
       final result = await _post('private_token', {
         'roomName': _roomName,
         'participantName': _identity,
@@ -543,10 +516,8 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         throw Exception('Worker did not return a valid admitted token.');
       }
 
-      // 2. Disconnect the waiting LiveKit session.
       await _disconnectRoom(updateUI: false);
 
-      // 3. Reconnect with the admitted token.
       final newRoom = Room(
         roomOptions: const RoomOptions(
           adaptiveStream: true,
@@ -556,7 +527,6 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
 
       await newRoom.connect(serverUrl, newToken);
 
-      // Guest is now admitted — enable mic (camera off by default).
       await newRoom.localParticipant?.setMicrophoneEnabled(true);
 
       if (!mounted) {
@@ -730,7 +700,6 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
     final next = !_locked;
 
     final ok = await _hostAction('private_lock', {'locked': next});
-    // Only update local state if the server confirmed — see #9.
     if (ok) {
       _showMessage(next ? 'Room locked.' : 'Room unlocked.');
     }
@@ -855,9 +824,13 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
   // VIDEO TRACK LOOKUP
   // ----------------------------------------------------------
 
+  /// FIX: participant.videoTrackPublications is a
+  /// List<TrackPublication<Track>> in livekit_client 2.x,
+  /// NOT a Map. So we iterate directly over the list,
+  /// not `.values`.
   VideoTrack? _videoTrackFor(Participant participant) {
     try {
-      for (final publication in participant.videoTrackPublications.values) {
+      for (final publication in participant.videoTrackPublications) {
         final track = publication.track;
         if (track is VideoTrack) return track;
       }
@@ -902,7 +875,7 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
     );
   }
 
-  // ---- Entry screen (unchanged except layout) ----
+  // ---- Entry screen ----
 
   Widget _buildEntryScreen() {
     return SingleChildScrollView(
@@ -1136,8 +1109,6 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
     );
   }
 
-  /// Resolve a display name from the DO's participant list if available;
-  /// fall back to LiveKit's participant.name or identity.
   String _displayNameFor(Participant participant) {
     for (final p in _participants) {
       if (p['identity']?.toString() == participant.identity) {
@@ -1256,6 +1227,9 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
     );
   }
 
+  // FIX: host panel now lists BOTH waiting and admitted guests, and
+  // wires up _removeParticipant for admitted guests. This resolves
+  // the `unused_element` warning on _removeParticipant.
   Widget _buildHostPanel() {
     final waiting = _participants
         .where((p) => p['status'] == 'waiting')
@@ -1265,7 +1239,7 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
         .toList();
 
     return Container(
-      constraints: const BoxConstraints(maxHeight: 190),
+      constraints: const BoxConstraints(maxHeight: 220),
       width: double.infinity,
       color: Colors.white,
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
@@ -1286,64 +1260,73 @@ class _PrivateRoomsPageState extends State<PrivateRoomsPage> {
           ),
           const SizedBox(height: 8),
           Expanded(
-            child: waiting.isEmpty
-                ? ListView(
-                    children: [
-                      Text(
-                        admitted.isEmpty
-                            ? 'No guests have joined yet.'
-                            : 'No guests waiting for approval.',
-                        style: const TextStyle(
-                          color: Colors.black54,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
-                  )
-                : ListView.builder(
-                    itemCount: waiting.length,
-                    itemBuilder: (context, index) {
-                      final person = waiting[index];
-                      final identity = person['identity']?.toString() ?? '';
-                      final name =
-                          person['displayName']?.toString() ?? identity;
-
-                      return ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        leading: const CircleAvatar(
-                          radius: 17,
-                          child: Icon(Icons.person, size: 18),
-                        ),
-                        title: Text(name, style: const TextStyle(fontSize: 13)),
-                        subtitle: const Text(
-                          'Waiting for admission',
-                          style: TextStyle(fontSize: 11),
-                        ),
-                        trailing: Wrap(
-                          spacing: 2,
-                          children: [
-                            IconButton(
-                              tooltip: 'Admit',
-                              onPressed: () => _admitParticipant(identity),
-                              icon: const Icon(
-                                Icons.check_circle,
-                                color: Colors.green,
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: 'Decline',
-                              onPressed: () => _declineParticipant(identity),
-                              icon: const Icon(Icons.cancel, color: Colors.red),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
+            child: ListView(
+              children: [
+                if (waiting.isEmpty && admitted.isEmpty)
+                  const Text(
+                    'No guests have joined yet.',
+                    style: TextStyle(
+                      color: Colors.black54,
+                      fontSize: 12,
+                    ),
                   ),
+                for (final person in waiting)
+                  _hostParticipantTile(person, waiting: true),
+                for (final person in admitted)
+                  _hostParticipantTile(person, waiting: false),
+              ],
+            ),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _hostParticipantTile(
+    Map<String, dynamic> person, {
+    required bool waiting,
+  }) {
+    final identity = person['identity']?.toString() ?? '';
+    final name = person['displayName']?.toString() ?? identity;
+
+    return ListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      leading: CircleAvatar(
+        radius: 17,
+        backgroundColor: waiting ? Colors.white : Colors.green.shade50,
+        child: Icon(
+          waiting ? Icons.person : Icons.check_circle,
+          size: 18,
+          color: waiting ? _blue : Colors.green,
+        ),
+      ),
+      title: Text(name, style: const TextStyle(fontSize: 13)),
+      subtitle: Text(
+        waiting ? 'Waiting for admission' : 'Admitted',
+        style: const TextStyle(fontSize: 11),
+      ),
+      trailing: waiting
+          ? Wrap(
+              spacing: 2,
+              children: [
+                IconButton(
+                  tooltip: 'Admit',
+                  onPressed: () => _admitParticipant(identity),
+                  icon: const Icon(Icons.check_circle, color: Colors.green),
+                ),
+                IconButton(
+                  tooltip: 'Decline',
+                  onPressed: () => _declineParticipant(identity),
+                  icon: const Icon(Icons.cancel, color: Colors.red),
+                ),
+              ],
+            )
+          : IconButton(
+              tooltip: 'Remove',
+              onPressed: () => _removeParticipant(identity),
+              icon: const Icon(Icons.person_remove, color: Colors.red),
+            ),
     );
   }
 
