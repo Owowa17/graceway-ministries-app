@@ -1,4 +1,3 @@
-
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -107,7 +106,8 @@ class _GraceWallTabState extends State<GraceWallTab> {
       } else {
         bad = true;
       }
-    } catch (_) {
+    } catch (e) {
+      debugPrint('Grace Wall load error: $e');
       bad = true;
     }
 
@@ -283,15 +283,30 @@ class _TestimonyFormState extends State<TestimonyForm> {
   Future<void> _submit() async {
     if (_sending) return;
 
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+
     final testimonyText = _text.text.trim();
 
     if (testimonyText.length < 15) {
-      say(context, 'Please write a little more of your testimony.');
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Please write a little more of your testimony.',
+          ),
+        ),
+      );
       return;
     }
 
     if (testimonyText.length > 600) {
-      say(context, 'Your testimony must not exceed 600 characters.');
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Your testimony must not exceed 600 characters.',
+          ),
+        ),
+      );
       return;
     }
 
@@ -311,7 +326,8 @@ class _TestimonyFormState extends State<TestimonyForm> {
 
       success = response['status'] == 'success' ||
           response['ok'] == true;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('Testimony submit error: $e');
       success = false;
     }
 
@@ -322,17 +338,23 @@ class _TestimonyFormState extends State<TestimonyForm> {
     });
 
     if (success) {
-      Navigator.of(context).pop();
+      navigator.pop();
 
-      say(
-        context,
-        'Thank you! Your testimony will appear after review.',
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Thank you! Your testimony will appear after review.',
+          ),
+        ),
       );
     } else {
-      say(
-        context,
-        'Could not send. Check your internet and try again.',
-        error: true,
+      messenger.showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Could not send. Check your internet and try again.',
+          ),
+          backgroundColor: kRed,
+        ),
       );
     }
   }
@@ -467,21 +489,34 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
   Future<void> _submit() async {
     if (_sending) return;
 
+    final messenger = ScaffoldMessenger.of(context);
+
     if (_need == null) {
-      say(context, 'Please choose what you need help with.');
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Please choose what you need help with.'),
+        ),
+      );
       return;
     }
 
     if (_contact.text.trim().isEmpty) {
-      say(
-        context,
-        'Please add a phone or WhatsApp number so we can reach you.',
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Please add a phone or WhatsApp number so we can reach you.',
+          ),
+        ),
       );
       return;
     }
 
     if (_details.text.trim().isEmpty) {
-      say(context, 'Please tell us a little about your need.');
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Please tell us a little about your need.'),
+        ),
+      );
       return;
     }
 
@@ -503,7 +538,8 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
 
       success = response['status'] == 'success' ||
           response['ok'] == true;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('Need-help submit error: $e');
       success = false;
     }
 
@@ -523,15 +559,21 @@ class _NeedHelpTabState extends State<NeedHelpTab> {
         _urgent = false;
       });
 
-      say(
-        context,
-        'Request received. Our care team will reach out to you.',
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Request received. Our care team will reach out to you.',
+          ),
+        ),
       );
     } else {
-      say(
-        context,
-        'Could not send. Check your internet and try again.',
-        error: true,
+      messenger.showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Could not send. Check your internet and try again.',
+          ),
+          backgroundColor: kRed,
+        ),
       );
     }
   }
