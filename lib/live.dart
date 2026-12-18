@@ -6,7 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 
 import 'helpers.dart';
-import 'live_studio.dart'; // ✅ Imported to handle LiveKit navigation
+import 'live_studio.dart'; // GracewayLivePage + GracewayLiveStudioPage
 
 // ============================================================
 // GRACEWAY RADIO CONFIGURATION
@@ -40,9 +40,7 @@ class _LivePageState extends State<LivePage> {
   bool _syncing = false;
   bool _idle = false;
   bool _isOfflineMode = false;
-  
-  // ✅ Changed to false. It will automatically become true if the API detects a live stream.
-  bool _isLiveNow = false; 
+  bool _isLiveNow = false;
 
   DateTime _lastSync = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -97,16 +95,21 @@ class _LivePageState extends State<LivePage> {
     try {
       final since = DateTime.now().difference(_lastSync);
       if (since < const Duration(seconds: 3)) {
-        await Future.delayed(const Duration(seconds: 3) - since);
+        await Future<void>.delayed(
+            const Duration(seconds: 3) - since);
       }
       _lastSync = DateTime.now();
 
-      // ✅ NEW: Check if a live broadcast is active
+      // Check if a live broadcast is active
       try {
-        final liveRes = await http.get(Uri.parse('${GracewayRadioConfig.apiUrl}/live_status')).timeout(const Duration(seconds: 5));
+        final liveRes = await http
+            .get(Uri.parse('${GracewayRadioConfig.apiUrl}/live_status'))
+            .timeout(const Duration(seconds: 5));
         if (liveRes.statusCode == 200) {
           final liveData = jsonDecode(liveRes.body);
-          if (mounted) setState(() => _isLiveNow = liveData['isLive'] == true);
+          if (mounted) {
+            setState(() => _isLiveNow = liveData['isLive'] == true);
+          }
         }
       } catch (_) {
         if (mounted) setState(() => _isLiveNow = false);
@@ -202,7 +205,10 @@ class _LivePageState extends State<LivePage> {
         _nextText = 'Waiting for internet to reconnect...';
       });
 
-      _scheduleSync(const Duration(seconds: 30), autoPlay: _wantPlaying);
+      _scheduleSync(
+        const Duration(seconds: 30),
+        autoPlay: _wantPlaying,
+      );
     } catch (_) {
       _wantPlaying = false;
       _isOfflineMode = false;
@@ -241,6 +247,33 @@ class _LivePageState extends State<LivePage> {
     super.dispose();
   }
 
+  Future<void> _openLiveStream() async {
+    // 1. Remember playback state and pause the radio while watching.
+    final wasPlaying = _wantPlaying;
+    _wantPlaying = false;
+    _syncTimer?.cancel();
+    try {
+      await _player.pause();
+    } catch (_) {}
+    if (mounted) setState(() {});
+
+    // 2. Capture Navigator before the navigation await so we
+    //    don't touch BuildContext after an async gap.
+    final navigator = Navigator.of(context);
+    if (!mounted) return;
+    await navigator.push(
+      MaterialPageRoute(
+        builder: (_) => const GracewayLivePage(broadcaster: false),
+      ),
+    );
+
+    // 3. Resume radio on return if it was playing before.
+    if (wasPlaying && mounted) {
+      _wantPlaying = true;
+      await _sync(autoPlay: true);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -256,35 +289,19 @@ class _LivePageState extends State<LivePage> {
           children: [
             const SizedBox(height: 12),
 
-            // ✅ LIVE NOW BANNER
+            // LIVE NOW BANNER
             if (_isLiveNow) ...[
               GestureDetector(
-                onTap: () async {
-                  // 1. Pause the radio
-                  _wantPlaying = false;
-                  await _player.pause();
-                  if (mounted) setState(() {});
-
-                  // 2. Navigate to LiveKit as a viewer
-                  if (!mounted) return;
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const GracewayLivePage(broadcaster: false),
-                    ),
-                  ).then((_) {
-                    // 3. When they leave the live stream, resume radio if they want
-                    if (!_wantPlaying) {
-                      _toggle(); 
-                    }
-                  });
-                },
+                onTap: _openLiveStream,
                 child: Container(
                   margin: const EdgeInsets.only(bottom: 20),
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
-                      colors: [Colors.red.shade700, Colors.red.shade900],
+                      colors: [
+                        Colors.red.shade700,
+                        Colors.red.shade900,
+                      ],
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
                     ),
@@ -294,7 +311,7 @@ class _LivePageState extends State<LivePage> {
                         color: Colors.red.withValues(alpha: 0.4),
                         blurRadius: 12,
                         offset: const Offset(0, 6),
-                      )
+                      ),
                     ],
                   ),
                   child: Row(
@@ -305,7 +322,11 @@ class _LivePageState extends State<LivePage> {
                           color: Colors.white.withValues(alpha: 0.2),
                           shape: BoxShape.circle,
                         ),
-                        child: const Icon(Icons.sensors, color: Colors.white, size: 28),
+                        child: const Icon(
+                          Icons.sensors,
+                          color: Colors.white,
+                          size: 28,
+                        ),
                       ),
                       const SizedBox(width: 16),
                       const Expanded(
@@ -314,23 +335,37 @@ class _LivePageState extends State<LivePage> {
                           children: [
                             Row(
                               children: [
-                                Icon(Icons.circle, color: Colors.white, size: 10),
+                                Icon(Icons.circle,
+                                    color: Colors.white, size: 10),
                                 SizedBox(width: 6),
                                 Text(
                                   'PASTOR IS LIVE NOW',
-                                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12, letterSpacing: 1),
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 12,
+                                    letterSpacing: 1,
+                                  ),
                                 ),
                               ],
                             ),
                             SizedBox(height: 4),
                             Text(
                               'Tap to watch, listen & chat',
-                              style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ],
                         ),
                       ),
-                      const Icon(Icons.play_circle_fill, color: Colors.white, size: 36),
+                      const Icon(
+                        Icons.play_circle_fill,
+                        color: Colors.white,
+                        size: 36,
+                      ),
                     ],
                   ),
                 ),
@@ -343,8 +378,15 @@ class _LivePageState extends State<LivePage> {
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   colors: _isOfflineMode
-                      ? [Colors.grey.shade700, Colors.grey.shade900]
-                      : const [kBlue, Color(0xFF244E9D), Color(0xFF10245B)],
+                      ? [
+                          Colors.grey.shade700,
+                          Colors.grey.shade900,
+                        ]
+                      : const [
+                          kBlue,
+                          Color(0xFF244E9D),
+                          Color(0xFF10245B),
+                        ],
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
                 ),
@@ -402,14 +444,18 @@ class _LivePageState extends State<LivePage> {
                         ? 'Playing local worship while we try to reconnect.'
                         : GracewayRadioConfig.tagline,
                     textAlign: TextAlign.center,
-                    style: const TextStyle(color: Colors.white70, height: 1.5),
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      height: 1.5,
+                    ),
                   ),
                   const SizedBox(height: 24),
                   StreamBuilder<PlayerState>(
                     stream: _player.playerStateStream,
                     builder: (context, snapshot) {
                       final st = snapshot.data;
-                      final playing = (st?.playing ?? false) && _wantPlaying;
+                      final playing =
+                          (st?.playing ?? false) && _wantPlaying;
                       final waiting = _loading;
 
                       String status;
@@ -418,7 +464,9 @@ class _LivePageState extends State<LivePage> {
                       } else if (_idle) {
                         status = 'OFF AIR';
                       } else if (_isOfflineMode) {
-                        status = playing ? 'OFFLINE PLAYBACK' : 'OFFLINE MODE';
+                        status = playing
+                            ? 'OFFLINE PLAYBACK'
+                            : 'OFFLINE MODE';
                       } else if (playing) {
                         status = 'ON AIR';
                       } else {
@@ -430,7 +478,9 @@ class _LivePageState extends State<LivePage> {
                           Text(
                             status,
                             style: TextStyle(
-                              color: _isOfflineMode ? Colors.orange : kGold,
+                              color: _isOfflineMode
+                                  ? Colors.orange
+                                  : kGold,
                               fontSize: 12,
                               fontWeight: FontWeight.bold,
                               letterSpacing: 1.5,
@@ -453,7 +503,9 @@ class _LivePageState extends State<LivePage> {
                             Text(
                               _track,
                               textAlign: TextAlign.center,
-                              style: const TextStyle(color: Colors.white70),
+                              style: const TextStyle(
+                                color: Colors.white70,
+                              ),
                             ),
                           ],
                           if (_idle) ...[
@@ -485,7 +537,8 @@ class _LivePageState extends State<LivePage> {
                             width: 82,
                             height: 82,
                             child: ElevatedButton(
-                              onPressed: waiting ? null : _toggle,
+                              onPressed:
+                                  waiting ? null : _toggle,
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: kGold,
                                 foregroundColor: kBlue,
@@ -515,11 +568,15 @@ class _LivePageState extends State<LivePage> {
                     Text(
                       _errorMessage!,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                      ),
                     ),
                     TextButton.icon(
-                      onPressed:
-                          _loading ? null : () => _sync(autoPlay: false),
+                      onPressed: _loading
+                          ? null
+                          : () => _sync(autoPlay: false),
                       icon: const Icon(Icons.refresh, color: kGold),
                       label: const Text(
                         'Try again',
@@ -550,20 +607,23 @@ class _LivePageState extends State<LivePage> {
 
             const SizedBox(height: 24),
 
-            // ✅ GRACEWAY LIVE STUDIO ENTRY (Completed code)
+            // GRACEWAY LIVE STUDIO ENTRY
             Container(
               padding: const EdgeInsets.all(18),
               decoration: BoxDecoration(
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: kGold.withValues(alpha: 0.45)),
+                border: Border.all(
+                  color: kGold.withValues(alpha: 0.45),
+                ),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Row(
                     children: [
-                      Icon(Icons.video_camera_front, color: kBlue, size: 28),
+                      Icon(Icons.video_camera_front,
+                          color: kBlue, size: 28),
                       SizedBox(width: 10),
                       Expanded(
                         child: Text(
@@ -582,7 +642,10 @@ class _LivePageState extends State<LivePage> {
                     'Your ministry broadcasting centre. '
                     'Go live, watch live and follow Graceway on '
                     'your favourite platforms.',
-                    style: TextStyle(height: 1.5, color: Colors.black87),
+                    style: TextStyle(
+                      height: 1.5,
+                      color: Colors.black87,
+                    ),
                   ),
                   const SizedBox(height: 16),
                   SizedBox(
@@ -591,12 +654,15 @@ class _LivePageState extends State<LivePage> {
                       style: FilledButton.styleFrom(
                         backgroundColor: kBlue,
                         foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 14,
+                        ),
                       ),
                       onPressed: () {
                         Navigator.of(context).push(
                           MaterialPageRoute(
-                            builder: (_) => const GracewayLiveStudioPage(),
+                            builder: (_) =>
+                                const GracewayLiveStudioPage(),
                           ),
                         );
                       },
