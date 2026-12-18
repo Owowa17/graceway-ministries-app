@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 
@@ -9,7 +8,7 @@ import 'package:http/http.dart' as http;
 import 'helpers.dart';
 import 'community.dart';
 import 'live.dart';
-import 'private_rooms.dart';
+import 'radio_rooms.dart';
 import 'reading_plan.dart';
 import 'find_help.dart';
 
@@ -159,8 +158,8 @@ class _HomeShellState extends State<HomeShell> {
     _navigate(const FindHelpPage());
   }
 
-  void _openPrivateRooms() {
-    _navigate(const PrivateRoomsPage());
+  void _openRadioRooms() {
+    _navigate(const RadioRoomsPage());
   }
 
   @override
@@ -169,14 +168,14 @@ class _HomeShellState extends State<HomeShell> {
       appBar: AppBar(
         title: Text(_titles[_index]),
         actions: [
-          // COMPACT PRIVATE ROOMS BUTTON
+          // Compact button to open Graceway Radio audio rooms
           IconButton(
             icon: const Icon(
-              Icons.video_call_rounded,
+              Icons.mic_none_rounded,
               size: 22,
             ),
-            tooltip: 'Graceway Private Rooms',
-            onPressed: _openPrivateRooms,
+            tooltip: 'Graceway Radio — Open Line',
+            onPressed: _openRadioRooms,
             visualDensity: VisualDensity.compact,
           ),
 
@@ -199,16 +198,16 @@ class _HomeShellState extends State<HomeShell> {
         children: _pages,
       ),
 
-      // SMALL CIRCULAR PRIVATE ROOMS BUTTON
+      // Small circular button on Home to open audio rooms
       floatingActionButton: _index == 0
           ? FloatingActionButton.small(
-              onPressed: _openPrivateRooms,
+              onPressed: _openRadioRooms,
               backgroundColor: kBlue,
               foregroundColor: kGold,
               elevation: 4,
-              tooltip: 'Graceway Private Rooms',
+              tooltip: 'Graceway Radio — Open Line',
               child: const Icon(
-                Icons.video_call_rounded,
+                Icons.mic_none_rounded,
                 size: 23,
               ),
             )
@@ -500,11 +499,11 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  void _openPrivateRooms() {
+  void _openRadioRooms() {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => const PrivateRoomsPage(),
+        builder: (_) => const RadioRoomsPage(),
       ),
     );
   }
@@ -527,7 +526,6 @@ class _HomePageState extends State<HomePage> {
           padding: const EdgeInsets.all(16),
           children: [
             // READING STREAK
-
             Container(
               padding: const EdgeInsets.all(16),
               margin: const EdgeInsets.only(bottom: 20),
@@ -592,7 +590,6 @@ class _HomePageState extends State<HomePage> {
             ),
 
             // MINISTRY LOGO
-
             const Center(
               child: LogoImage(height: 80),
             ),
@@ -600,7 +597,6 @@ class _HomePageState extends State<HomePage> {
             const SizedBox(height: 16),
 
             // PASTOR
-
             const Center(
               child: CircleAvatar(
                 radius: 40,
@@ -637,7 +633,7 @@ class _HomePageState extends State<HomePage> {
             const SizedBox(height: 24),
 
             // ==========================================
-            // GRACEWAY PRIVATE ROOMS
+            // GRACEWAY RADIO — LIVE OPEN LINE
             // ==========================================
 
             Card(
@@ -651,7 +647,7 @@ class _HomePageState extends State<HomePage> {
               ),
               child: InkWell(
                 borderRadius: BorderRadius.circular(18),
-                onTap: _openPrivateRooms,
+                onTap: _openRadioRooms,
                 child: Padding(
                   padding: const EdgeInsets.all(18),
                   child: Column(
@@ -663,7 +659,7 @@ class _HomePageState extends State<HomePage> {
                             radius: 25,
                             backgroundColor: kBlue,
                             child: Icon(
-                              Icons.groups_rounded,
+                              Icons.mic_none_rounded,
                               color: kGold,
                               size: 28,
                             ),
@@ -674,7 +670,7 @@ class _HomePageState extends State<HomePage> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  'Graceway Private Rooms',
+                                  'Graceway Radio — Open Line',
                                   style: TextStyle(
                                     color: kBlue,
                                     fontSize: 17,
@@ -683,7 +679,7 @@ class _HomePageState extends State<HomePage> {
                                 ),
                                 SizedBox(height: 3),
                                 Text(
-                                  'Connect privately. Grow together.',
+                                  'Audio-only live prayer & fellowship.',
                                   style: TextStyle(
                                     color: Colors.black54,
                                     fontSize: 12,
@@ -701,9 +697,9 @@ class _HomePageState extends State<HomePage> {
                       ),
                       const SizedBox(height: 14),
                       const Text(
-                        'Create or join private group conversations, '
-                        'Bible studies, fellowship meetings and support '
-                        'sessions with people who matter.',
+                        'Start or join a live audio room for morning '
+                        'prayer, Bible study, or fellowship. The host '
+                        'speaks; listeners raise a hand to ask to speak.',
                         style: TextStyle(
                           height: 1.5,
                           color: Colors.black87,
@@ -713,7 +709,7 @@ class _HomePageState extends State<HomePage> {
                       SizedBox(
                         width: double.infinity,
                         child: FilledButton.icon(
-                          onPressed: _openPrivateRooms,
+                          onPressed: _openRadioRooms,
                           style: FilledButton.styleFrom(
                             backgroundColor: kBlue,
                             foregroundColor: Colors.white,
@@ -721,8 +717,8 @@ class _HomePageState extends State<HomePage> {
                               vertical: 13,
                             ),
                           ),
-                          icon: const Icon(Icons.meeting_room),
-                          label: const Text('Explore Private Rooms'),
+                          icon: const Icon(Icons.radio_rounded),
+                          label: const Text('Open Graceway Radio'),
                         ),
                       ),
                     ],
@@ -929,9 +925,9 @@ class GivePage extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          SectionCard(
+          const SectionCard(
             title: 'Support the Ministry',
-            child: const Text(
+            child: Text(
               'Your tithes and offerings support the work of the ministry.',
             ),
           ),
