@@ -160,7 +160,6 @@ jobs:
           if not android.exists():
               raise SystemExit("android/ not found")
 
-          # 1. settings.gradle(.kts) → AGP + Kotlin
           for path in [android / "settings.gradle.kts", android / "settings.gradle"]:
               if not path.exists():
                   continue
@@ -192,7 +191,6 @@ jobs:
                   path.write_text(text, encoding="utf-8")
                   print(f"Updated AGP + Kotlin in {path}")
 
-          # 2. root build.gradle(.kts) → classpath AGP + Kotlin
           for path in [android / "build.gradle.kts", android / "build.gradle"]:
               if not path.exists():
                   continue
@@ -217,7 +215,6 @@ jobs:
                   path.write_text(text, encoding="utf-8")
                   print(f"Updated AGP/Kotlin classpath in {path}")
 
-          # 3. app/build.gradle(.kts) → compileSdk
           for path in [android / "app" / "build.gradle.kts", android / "app" / "build.gradle"]:
               if not path.exists():
                   continue
@@ -246,7 +243,6 @@ jobs:
                   path.write_text(text, encoding="utf-8")
                   print(f"Updated compileSdk to {COMPILE_SDK} in {path}")
 
-          # 4. gradle-wrapper.properties → Gradle version
           wrapper = android / "gradle" / "wrapper" / "gradle-wrapper.properties"
           if wrapper.exists():
               text = wrapper.read_text(encoding="utf-8")
@@ -258,7 +254,6 @@ jobs:
               wrapper.write_text(text, encoding="utf-8")
               print(f"Updated Gradle wrapper to {GRADLE}")
 
-          # 5. version catalog if present
           catalog = android / "gradle" / "libs.versions.toml"
           if catalog.exists():
               text = catalog.read_text(encoding="utf-8")
@@ -287,6 +282,60 @@ jobs:
             rm -rf ~/.pub-cache
             flutter pub get
           }
+
+      # ---------- NEW: Ensure Android permissions are declared ----------
+      - name: Ensure Android permissions are declared
+        shell: bash
+        run: |
+          set -euo pipefail
+          FILE="android/app/src/main/AndroidManifest.xml"
+          if [ ! -f "$FILE" ]; then
+            echo "ERROR: $FILE not found"
+            exit 1
+          fi
+          python3 - "$FILE" <<'PY'
+          import sys
+          path = sys.argv[1]
+          text = open(path, "r", encoding="utf-8").read()
+
+          permissions = [
+              "android.permission.INTERNET",
+              "android.permission.CAMERA",
+              "android.permission.RECORD_AUDIO",
+              "android.permission.MODIFY_AUDIO_SETTINGS",
+              "android.permission.BLUETOOTH_CONNECT",
+              "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.WAKE_LOCK",
+              "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+              "android.permission.POST_NOTIFICATIONS",
+          ]
+
+          additions = []
+          for p in permissions:
+              if f'android:name="{p}"' not in text:
+                  additions.append(f'    <uses-permission android:name="{p}" />')
+
+          # Optional: declare camera feature as not required
+          if 'android:name="android.hardware.camera"' not in text:
+              additions.append('    <uses-feature android:name="android.hardware.camera" android:required="false" />')
+
+          if additions:
+              if "<application" not in text:
+                  raise SystemExit("ERROR: <application> tag not found in manifest.")
+              text = text.replace(
+                  "<application",
+                  "\n".join(additions) + "\n\n    <application",
+                  1,
+              )
+              open(path, "w", encoding="utf-8").write(text)
+              print(f"Added {len(additions)} permission/feature lines to {path}")
+          else:
+              print("All permissions already present in manifest.")
+          PY
+          echo "--- Manifest permissions ---"
+          grep -E "uses-permission|uses-feature" "$FILE" || true
+      # ----------------------------------------------------------------
 
       - name: Generate Graceway App Icons
         run: |
