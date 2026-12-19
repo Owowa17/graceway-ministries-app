@@ -267,6 +267,7 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
   bool _connected = false;
   bool _micOn = true;
   bool _camOn = true;
+  bool _permissionBlocked = false;
   String _status = 'Preparing...';
   String _pin = '';
 
@@ -280,30 +281,48 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _start());
   }
 
+  // ----------------------------------------------------------
+  // PERMISSIONS — reads current state, then requests only if needed
+  // ----------------------------------------------------------
   Future<bool> _requestPermissions() async {
-    final statuses = await [Permission.camera, Permission.microphone].request();
-    final ok = (statuses[Permission.camera]?.isGranted ?? false) &&
-        (statuses[Permission.microphone]?.isGranted ?? false);
-    if (ok) return true;
+    PermissionStatus camStatus = await Permission.camera.status;
+    PermissionStatus micStatus = await Permission.microphone.status;
+
+    if (!camStatus.isGranted) {
+      camStatus = await Permission.camera.request();
+    }
+    if (!micStatus.isGranted) {
+      micStatus = await Permission.microphone.request();
+    }
+
+    if (camStatus.isGranted && micStatus.isGranted) {
+      return true;
+    }
 
     if (!mounted) return false;
 
-    final permanent = statuses[Permission.camera]?.isPermanentlyDenied == true ||
-        statuses[Permission.microphone]?.isPermanentlyDenied == true;
+    final blocked = camStatus.isPermanentlyDenied ||
+        micStatus.isPermanentlyDenied ||
+        camStatus.isRestricted ||
+        micStatus.isRestricted;
 
     setState(() {
       _connecting = false;
-      _status = permanent
-          ? 'Camera or microphone permission is disabled. Open app settings to allow access.'
+      _permissionBlocked = blocked;
+      _status = blocked
+          ? 'Camera or microphone permission is blocked. Open app settings to allow access.'
           : 'Camera and microphone permissions are required to broadcast.';
     });
 
-    if (permanent) {
+    if (blocked) {
       final messenger = ScaffoldMessenger.of(context);
       messenger.showSnackBar(
         SnackBar(
-          content: const Text('Please enable camera and microphone access in Settings.'),
-          action: SnackBarAction(label: 'Settings', onPressed: () => openAppSettings()),
+          content: const Text('Enable camera and microphone in Settings.'),
+          action: SnackBarAction(
+            label: 'Settings',
+            onPressed: () => openAppSettings(),
+          ),
         ),
       );
     }
@@ -346,7 +365,6 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
 
     _roomListener!.on<lk.DataReceivedEvent>((event) {
       try {
-        // FIXED: livekit_client 2.x uses `event.data`.
         final data = jsonDecode(utf8.decode(event.data));
         if (data is Map && data['type'] == 'chat') {
           final sender = (data['sender'] ?? 'Anonymous').toString();
@@ -402,6 +420,9 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
       if (widget.broadcaster) {
         await room.localParticipant?.setCameraEnabled(true);
         await room.localParticipant?.setMicrophoneEnabled(true);
+      } else {
+        await room.localParticipant?.setCameraEnabled(false);
+        await room.localParticipant?.setMicrophoneEnabled(false);
       }
 
       if (!mounted) {
@@ -415,6 +436,9 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
         _room = room;
         _connecting = false;
         _connected = true;
+        _micOn = widget.broadcaster;
+        _camOn = widget.broadcaster;
+        _permissionBlocked = false;
         _status = widget.broadcaster
             ? 'You are LIVE'
             : 'Connected. Waiting for the broadcaster...';
@@ -436,6 +460,7 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
     setState(() {
       _connecting = true;
       _connected = false;
+      _permissionBlocked = false;
       _status = 'Preparing...';
     });
     _start();
@@ -582,10 +607,23 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                             ? const CircularProgressIndicator(color: kGold)
                             : Padding(
                                 padding: const EdgeInsets.all(20),
-                                child: Text(
-                                  _status,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(color: Colors.white, height: 1.5),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      _status,
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(color: Colors.white, height: 1.5),
+                                    ),
+                                    if (_permissionBlocked) ...[
+                                      const SizedBox(height: 16),
+                                      FilledButton.icon(
+                                        onPressed: () => openAppSettings(),
+                                        icon: const Icon(Icons.settings),
+                                        label: const Text('Open Settings'),
+                                      ),
+                                    ],
+                                  ],
                                 ),
                               ),
                       ),
