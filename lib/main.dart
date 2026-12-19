@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:url_launcher/url_launcher.dart';
 
 import 'helpers.dart';
 import 'community.dart';
@@ -11,6 +12,9 @@ import 'live.dart';
 import 'radio_rooms.dart';
 import 'reading_plan.dart';
 import 'find_help.dart';
+
+const String _installUrl =
+    'https://owowa17.github.io/graceway-ministries-app/';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -168,7 +172,6 @@ class _HomeShellState extends State<HomeShell> {
       appBar: AppBar(
         title: Text(_titles[_index]),
         actions: [
-          // Compact button to open Graceway Radio audio rooms
           IconButton(
             icon: const Icon(
               Icons.mic_none_rounded,
@@ -178,13 +181,11 @@ class _HomeShellState extends State<HomeShell> {
             onPressed: _openRadioRooms,
             visualDensity: VisualDensity.compact,
           ),
-
           IconButton(
             icon: const Icon(Icons.handyman_outlined),
             tooltip: 'Find Help',
             onPressed: _openFindHelp,
           ),
-
           IconButton(
             icon: const Icon(Icons.volunteer_activism),
             tooltip: 'Give',
@@ -192,13 +193,10 @@ class _HomeShellState extends State<HomeShell> {
           ),
         ],
       ),
-
       body: IndexedStack(
         index: _index,
         children: _pages,
       ),
-
-      // Small circular button on Home to open audio rooms
       floatingActionButton: _index == 0
           ? FloatingActionButton.small(
               onPressed: _openRadioRooms,
@@ -212,7 +210,6 @@ class _HomeShellState extends State<HomeShell> {
               ),
             )
           : null,
-
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         indicatorColor: kGold.withValues(alpha: 0.35),
@@ -474,6 +471,63 @@ class _HomePageState extends State<HomePage> {
       if (mounted) {
         setState(() => _generatingVideo = false);
       }
+    }
+  }
+
+  // ==========================================
+  // SHARE DAILY GRACE VIA WHATSAPP
+  // ==========================================
+
+  Future<void> _shareDevotional() async {
+    final textToShare =
+        '$_title\n\n'
+        '$_verse\n\n'
+        '$_message\n\n'
+        'Prayer: $_prayer\n\n'
+        'Read more in the Graceway app: $_installUrl';
+
+    final uri =
+        Uri.parse('https://wa.me/?text=${Uri.encodeComponent(textToShare)}');
+
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (ok) return;
+
+      await Clipboard.setData(ClipboardData(text: textToShare));
+      if (!mounted) return;
+      say(context, 'Devotional copied to clipboard.');
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: textToShare));
+      if (!mounted) return;
+      say(context, 'Devotional copied to clipboard.');
+    }
+  }
+
+  // ==========================================
+  // SHARE APP LINK WITH A FRIEND
+  // ==========================================
+
+  Future<void> _shareApp() async {
+    const message =
+        'Check out the Graceway & Healing Ministries app — '
+        'Daily Grace, Graceway Radio (live audio prayer rooms), '
+        'live video broadcasts, and community.\n\n'
+        'Install or open: $_installUrl';
+
+    final uri =
+        Uri.parse('https://wa.me/?text=${Uri.encodeComponent(message)}');
+
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (ok) return;
+
+      await Clipboard.setData(const ClipboardData(text: _installUrl));
+      if (!mounted) return;
+      say(context, 'App link copied.');
+    } catch (_) {
+      await Clipboard.setData(const ClipboardData(text: _installUrl));
+      if (!mounted) return;
+      say(context, 'App link copied.');
     }
   }
 
@@ -861,30 +915,13 @@ class _HomePageState extends State<HomePage> {
                         ),
 
                         TextButton.icon(
-                          onPressed: () async {
-                            final textToShare =
-                                '$_title\n\n'
-                                '$_verse\n\n'
-                                '$_message\n\n'
-                                'Prayer: $_prayer';
-
-                            await Clipboard.setData(
-                              ClipboardData(text: textToShare),
-                            );
-
-                            if (!mounted) return;
-
-                            say(
-                              context,
-                              'Devotional text copied to clipboard!',
-                            );
-                          },
+                          onPressed: _shareDevotional,
                           icon: const Icon(
                             Icons.share_outlined,
                             color: kBlue,
                           ),
                           label: const Text(
-                            'Share Text',
+                            'Share on WhatsApp',
                             style: TextStyle(
                               color: kBlue,
                               fontWeight: FontWeight.bold,
@@ -895,6 +932,46 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ],
                 ],
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            // ==========================================
+            // SEND TO A FRIEND
+            // ==========================================
+
+            Card(
+              elevation: 2,
+              margin: const EdgeInsets.only(bottom: 20),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
+                leading: const CircleAvatar(
+                  backgroundColor: kBlue,
+                  foregroundColor: Colors.white,
+                  child: Icon(Icons.share),
+                ),
+                title: const Text(
+                  'Send to a friend',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: kBlue,
+                  ),
+                ),
+                subtitle: const Text(
+                  'Share the Graceway app on WhatsApp',
+                ),
+                trailing: const Icon(
+                  Icons.arrow_forward_ios,
+                  size: 16,
+                ),
+                onTap: _shareApp,
               ),
             ),
 
@@ -931,7 +1008,6 @@ class GivePage extends StatelessWidget {
               'Your tithes and offerings support the work of the ministry.',
             ),
           ),
-
           SectionCard(
             title: 'Bank transfer',
             child: Column(
@@ -949,7 +1025,6 @@ class GivePage extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 10),
-
                 OutlinedButton.icon(
                   onPressed: () async {
                     await Clipboard.setData(
