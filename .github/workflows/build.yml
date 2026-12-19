@@ -163,6 +163,47 @@ jobs:
             --no-fatal-infos \
             --no-fatal-warnings
 
+      # ---------- NEW STEP: hardcode NDK version in Gradle ----------
+      - name: Fix NDK version in Gradle
+        shell: bash
+        run: |
+          set -euo pipefail
+          FILE="android/app/build.gradle.kts"
+          if [ ! -f "$FILE" ]; then
+            FILE="android/app/build.gradle"
+          fi
+          echo "Patching $FILE"
+          python3 - "$FILE" "$NDK_VERSION" <<'PY'
+          import re, sys
+          path, version = sys.argv[1], sys.argv[2]
+          text = open(path, "r", encoding="utf-8").read()
+
+          if path.endswith(".kts"):
+              pattern = r'(?m)^(\s*)ndkVersion\s*=.*$'
+              repl = lambda m: f'{m.group(1)}ndkVersion = "{version}"'
+          else:
+              pattern = r'(?m)^(\s*)ndkVersion\s+.*$'
+              repl = lambda m: f'{m.group(1)}ndkVersion "{version}"'
+
+          new_text, count = re.subn(pattern, repl, text)
+          if count == 0:
+              m = re.search(r'(?m)^(\s*)android\s*\{', new_text)
+              if m:
+                  line = f'{m.group(1)}    ndkVersion = "{version}"' if path.endswith(".kts") \
+                         else f'{m.group(1)}    ndkVersion "{version}"'
+                  pos = m.end()
+                  new_text = new_text[:pos] + "\n" + line + new_text[pos:]
+                  count = 1
+
+          open(path, "w", encoding="utf-8").write(new_text)
+          print(f"Patched {count} ndkVersion declaration(s) in {path}")
+          print("ndkVersion is now:", version)
+          PY
+
+          echo "--- Verify ---"
+          grep -n "ndkVersion" "$FILE" || true
+      # ----------------------------------------------------------
+
       - name: Build Graceway Release APK
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
