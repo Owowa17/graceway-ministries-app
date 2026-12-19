@@ -19,8 +19,9 @@ env:
   BUILD_TOOLS_VERSION: '33.0.1'
   NDK_VERSION: '27.0.12077973'
   MIN_SDK_VERSION: '23'
-  AGP_VERSION: '8.9.1'
-  GRADLE_VERSION: '8.11.1'
+  AGP_VERSION: '8.12.1'
+  GRADLE_VERSION: '8.13'
+  KOTLIN_VERSION: '2.2.0'
   COMPILE_SDK_VERSION: '36'
   CI: 'true'
   TERM: 'dumb'
@@ -141,8 +142,8 @@ jobs:
               echo "android.builder.sdkDownload=false" >> android/gradle.properties
           fi
 
-      # ---------- NEW STEP: upgrade AGP, Gradle, compileSdk ----------
-      - name: Upgrade Android Gradle Plugin, Gradle, and compileSdk
+      # ---------- Upgrade AGP, Gradle, Kotlin, compileSdk ----------
+      - name: Upgrade Android Gradle Plugin, Gradle, Kotlin, and compileSdk
         shell: bash
         run: |
           set -euo pipefail
@@ -152,20 +153,20 @@ jobs:
 
           AGP = os.environ["AGP_VERSION"]
           GRADLE = os.environ["GRADLE_VERSION"]
+          KOTLIN = os.environ["KOTLIN_VERSION"]
           COMPILE_SDK = os.environ["COMPILE_SDK_VERSION"]
 
           android = Path("android")
           if not android.exists():
               raise SystemExit("android/ not found")
 
-          # 1. settings.gradle(.kts) → AGP version
+          # 1. settings.gradle(.kts) → AGP + Kotlin
           for path in [android / "settings.gradle.kts", android / "settings.gradle"]:
               if not path.exists():
                   continue
               text = path.read_text(encoding="utf-8")
               original = text
 
-              # Groovy/Kotlin DSL plugin declarations
               for plugin in ["com.android.application", "com.android.library"]:
                   pattern = (
                       r"""(id\s*\(?\s*["']""" + re.escape(plugin) +
@@ -173,15 +174,25 @@ jobs:
                   )
                   text = re.sub(pattern, lambda m: m.group(1) + AGP + m.group(2), text)
 
-              # Also handle plugins { id 'com.android.application' version 'x' } style
               pattern2 = r"""(com\.android\.application\s*["']\s*version\s*["'])[^"']+(["'])"""
               text = re.sub(pattern2, lambda m: m.group(1) + AGP + m.group(2), text)
 
+              for plugin in [
+                  "org.jetbrains.kotlin.android",
+                  "org.jetbrains.kotlin.jvm",
+                  "kotlin-android",
+              ]:
+                  pattern = (
+                      r"""(id\s*\(?\s*["']""" + re.escape(plugin) +
+                      r"""["']\s*\)?\s*version\s*["'])[^"']+(["'])"""
+                  )
+                  text = re.sub(pattern, lambda m: m.group(1) + KOTLIN + m.group(2), text)
+
               if text != original:
                   path.write_text(text, encoding="utf-8")
-                  print(f"Updated AGP in {path}")
+                  print(f"Updated AGP + Kotlin in {path}")
 
-          # 2. root build.gradle(.kts) → classpath AGP
+          # 2. root build.gradle(.kts) → classpath AGP + Kotlin
           for path in [android / "build.gradle.kts", android / "build.gradle"]:
               if not path.exists():
                   continue
@@ -192,9 +203,19 @@ jobs:
                   lambda m: m.group(1) + AGP,
                   text
               )
+              text = re.sub(
+                  r"(org\.jetbrains\.kotlin:kotlin-gradle-plugin:)[0-9.]+",
+                  lambda m: m.group(1) + KOTLIN,
+                  text
+              )
+              text = re.sub(
+                  r"""(ext\.kotlin_version\s*=\s*["'])[^"']+(["'])""",
+                  lambda m: m.group(1) + KOTLIN + m.group(2),
+                  text
+              )
               if text != original:
                   path.write_text(text, encoding="utf-8")
-                  print(f"Updated AGP classpath in {path}")
+                  print(f"Updated AGP/Kotlin classpath in {path}")
 
           # 3. app/build.gradle(.kts) → compileSdk
           for path in [android / "app" / "build.gradle.kts", android / "app" / "build.gradle"]:
@@ -204,7 +225,6 @@ jobs:
               original = text
               is_kts = path.suffix == ".kts"
 
-              # Replace any compileSdk / compileSdkVersion line
               if is_kts:
                   pattern = r'(?m)^(\s*)compileSdk\s*=.*$'
                   repl = lambda m: f'{m.group(1)}compileSdk = {COMPILE_SDK}'
@@ -214,7 +234,6 @@ jobs:
 
               text, count = re.subn(pattern, repl, text)
               if count == 0:
-                  # Insert inside android { } block
                   m = re.search(r'(?m)^(\s*)android\s*\{', text)
                   if m:
                       line = f'{m.group(1)}    compileSdk = {COMPILE_SDK}' if is_kts \
@@ -238,13 +257,32 @@ jobs:
               )
               wrapper.write_text(text, encoding="utf-8")
               print(f"Updated Gradle wrapper to {GRADLE}")
+
+          # 5. version catalog if present
+          catalog = android / "gradle" / "libs.versions.toml"
+          if catalog.exists():
+              text = catalog.read_text(encoding="utf-8")
+              original = text
+              text = re.sub(
+                  r"""(?m)^(\s*kotlin\s*=\s*["'])[^"']+(["'])""",
+                  lambda m: m.group(1) + KOTLIN + m.group(2),
+                  text
+              )
+              text = re.sub(
+                  r"""(?m)^(\s*agp\s*=\s*["'])[^"']+(["'])""",
+                  lambda m: m.group(1) + AGP + m.group(2),
+                  text
+              )
+              if text != original:
+                  catalog.write_text(text, encoding="utf-8")
+                  print(f"Updated catalog AGP/Kotlin in {catalog}")
           PY
 
           echo "--- Gradle config after upgrade ---"
-          grep -rn "com.android.application\|com.android.tools.build\|compileSdk" \
+          grep -rn "com.android.application\|com.android.tools.build\|org.jetbrains.kotlin\|compileSdk" \
             android/settings.gradle* android/build.gradle* android/app/build.gradle* \
             2>/dev/null | head -n 20 || true
-      # --------------------------------------------------------------
+      # ------------------------------------------------------------
 
       - name: Get Flutter dependencies
         timeout-minutes: 10
