@@ -117,12 +117,15 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     http.Response response;
     try {
       response = await http
-          .post(
-            Uri.parse('$_workerUrl/$endpoint'),
-            headers: const {'Content-Type': 'application/json'},
-            body: jsonEncode(data),
-          )
-          .timeout(const Duration(seconds: 25));
+    .post(
+      Uri.parse('$_workerUrl/$endpoint'),
+      headers: const {
+        'Content-Type': 'application/json',
+        'X-Graceway-Test-Secret': 'AmazingJesusgoodeveryday1',
+      },
+      body: jsonEncode(data),
+    )
+    .timeout(const Duration(seconds: 25));
     } catch (e) {
       throw _RadioApiException(0, _friendlyNetworkError(e));
     }
