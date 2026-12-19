@@ -7,18 +7,11 @@ import 'package:http/http.dart' as http;
 import 'package:livekit_client/livekit_client.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:uuid/uuid.dart';
 
 // ============================================================
 // GRACEWAY RADIO — LIVE "OPEN LINE" AUDIO ROOMS
-//
-// Audio-only prayer/fellowship rooms using the existing
-// graceway-live Worker (/prayer_token + /prayer_* endpoints).
-//
-// Host (broadcaster): speaks by default, sees raised hands,
-//   can invite a listener to speak, revoke, remove, or end.
-// Listener: joins muted, taps "Raise hand" to ask to speak.
-//   When granted, mic unlocks automatically.
 // ============================================================
 
 const String _workerUrl =
@@ -69,7 +62,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
         'displayName': p.name.isNotEmpty ? p.name : p.identity,
         'role': _roleFromMetadata(p.metadata),
         'handRaised': _raisedHands.contains(p.identity),
-        'isSpeaking': p.isMicrophoneEnabled,
+        'isSpeaking': p.isMicrophoneEnabled(),
       });
     }
     return result;
@@ -117,15 +110,15 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     http.Response response;
     try {
       response = await http
-    .post(
-      Uri.parse('$_workerUrl/$endpoint'),
-      headers: const {
-        'Content-Type': 'application/json',
-        'X-Graceway-Test-Secret': 'AmazingJesusgoodeveryday1',
-      },
-      body: jsonEncode(data),
-    )
-    .timeout(const Duration(seconds: 25));
+          .post(
+            Uri.parse('$_workerUrl/$endpoint'),
+            headers: const {
+              'Content-Type': 'application/json',
+              'X-Graceway-Test-Secret': 'AmazingJesusgoodeveryday1',
+            },
+            body: jsonEncode(data),
+          )
+          .timeout(const Duration(seconds: 25));
     } catch (e) {
       throw _RadioApiException(0, _friendlyNetworkError(e));
     }
@@ -297,11 +290,9 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
         if (_isHost) return;
         if (event.participant.identity != _identity) return;
         final perms = event.participant.permissions;
-        // FIX: explicit == true so we get a non-nullable bool
-        // regardless of the SDK's nullability annotation.
         final bool canPublish = perms.canPublish == true;
         final bool isPublished =
-            _room?.localParticipant?.isMicrophoneEnabled == true;
+            _room?.localParticipant?.isMicrophoneEnabled() == true;
 
         if (canPublish && !isPublished) {
           _enableMicAfterGrant();
@@ -571,6 +562,25 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     _showMessage('Room code copied.');
   }
 
+  Future<void> _shareRoom() async {
+    if (_roomName.isEmpty) return;
+    final message =
+        'Join me on Graceway Radio — code $_roomName\n\n'
+        'Open the Graceway app → tap the microphone icon → Join as Listener.\n\n'
+        'Install: https://owowa17.github.io/graceway-ministries-app/';
+    final uri = Uri.parse('https://wa.me/?text=${Uri.encodeComponent(message)}');
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok && mounted) {
+        await Clipboard.setData(ClipboardData(text: message));
+        _showMessage('Room invite copied (WhatsApp not available).');
+      }
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: message));
+      if (mounted) _showMessage('Room invite copied.');
+    }
+  }
+
   String _cleanError(Object e) {
     if (e is _RadioApiException) return e.message;
     return e.toString().replaceFirst('Exception: ', '');
@@ -758,6 +768,11 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
                         fontWeight: FontWeight.bold,
                       ),
                     ),
+                  ),
+                  IconButton(
+                    tooltip: 'Share room',
+                    onPressed: _shareRoom,
+                    icon: const Icon(Icons.share, color: _blue),
                   ),
                   IconButton(
                     tooltip: 'Copy code',
