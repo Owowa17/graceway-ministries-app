@@ -46,9 +46,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   Timer? _pollTimer;
 
   String _identity = '';
-  String _displayName = '';
   String _roomName = '';
-  String _role = '';
   String _hostControlToken = '';
 
   bool _busy = false;
@@ -183,7 +181,8 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     });
 
     try {
-      final roomCode = 'prayer-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
+      final roomCode =
+          'prayer-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
       final result = await _post('prayer_token', {
         'userId': _identity,
         'roomName': roomCode,
@@ -195,7 +194,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
         serverUrl: result['serverUrl'].toString(),
         token: result['token'].toString(),
         roomName: roomCode,
-        displayName: name,
         isHost: true,
         hostControlToken: result['hostControlToken']?.toString() ?? '',
       );
@@ -240,7 +238,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
         serverUrl: result['serverUrl'].toString(),
         token: result['token'].toString(),
         roomName: code,
-        displayName: name,
         isHost: false,
         hostControlToken: '',
       );
@@ -259,7 +256,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     required String serverUrl,
     required String token,
     required String roomName,
-    required String displayName,
     required bool isHost,
     required String hostControlToken,
   }) async {
@@ -293,15 +289,16 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
 
       newRoom.addListener(_onRoomChanged);
 
-      // Use a typed listener instead of room.on<>().
       final listener = newRoom.createListener();
       listener.on<ParticipantPermissionsUpdatedEvent>((event) {
         if (_isHost) return;
         if (event.participant.identity != _identity) return;
         final perms = event.participant.permissions;
-        final canPublish = perms.canPublish ?? false;
-        final isPublished =
-            _room?.localParticipant?.isMicrophoneEnabled ?? false;
+        // FIX: explicit == true so we get a non-nullable bool
+        // regardless of the SDK's nullability annotation.
+        final bool canPublish = perms.canPublish == true;
+        final bool isPublished =
+            _room?.localParticipant?.isMicrophoneEnabled == true;
 
         if (canPublish && !isPublished) {
           _enableMicAfterGrant();
@@ -309,6 +306,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
           _disableMicAfterRevoke();
         }
       });
+
       listener.on<DataReceivedEvent>((event) {
         try {
           final decoded = jsonDecode(utf8.decode(event.data));
@@ -337,8 +335,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
       setState(() {
         _room = newRoom;
         _roomName = roomName;
-        _displayName = displayName;
-        _role = isHost ? 'host' : 'listener';
         _isHost = isHost;
         _hostControlToken = hostControlToken;
         _connected = true;
@@ -560,7 +556,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
       _handRaised = false;
       _hostControlToken = '';
       _roomName = '';
-      _role = '';
     });
   }
 
@@ -743,7 +738,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
 
     return Column(
       children: [
-        // Room header
         Container(
           padding: const EdgeInsets.all(14),
           color: Colors.white,
@@ -778,7 +772,8 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
                       _roomName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+                      style: const TextStyle(
+                          fontSize: 12, fontFamily: 'monospace'),
                     ),
                   ),
                 ],
@@ -786,8 +781,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
             ],
           ),
         ),
-
-        // Participants list
         Expanded(
           child: ListView(
             padding: const EdgeInsets.all(12),
@@ -809,7 +802,8 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
               ],
               if (others.isNotEmpty) ...[
                 Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
                   child: Text(
                     'In the room (${others.length + 1})',
                     style: const TextStyle(
@@ -832,8 +826,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
             ],
           ),
         ),
-
-        // Controls bar
         _buildControls(),
       ],
     );
@@ -895,7 +887,9 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
                   ],
                 ),
                 Text(
-                  isSpeaking ? 'Speaking' : (handRaised ? 'Raised hand' : identity),
+                  isSpeaking
+                      ? 'Speaking'
+                      : (handRaised ? 'Raised hand' : identity),
                   style: const TextStyle(fontSize: 11, color: Colors.black54),
                 ),
               ],
@@ -1007,10 +1001,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
       ),
     );
   }
-
-  // ----------------------------------------------------------
-  // SMALL UI HELPERS
-  // ----------------------------------------------------------
 
   Widget _label(String text) {
     return Text(
