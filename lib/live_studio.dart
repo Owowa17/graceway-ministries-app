@@ -346,8 +346,8 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
 
     _roomListener!.on<lk.DataReceivedEvent>((event) {
       try {
-        // FIXED: livekit_client 2.x uses `event.payload`, not `event.data`.
-        final data = jsonDecode(utf8.decode(event.payload));
+        // FIXED: livekit_client 2.x uses `event.data`.
+        final data = jsonDecode(utf8.decode(event.data));
         if (data is Map && data['type'] == 'chat') {
           final sender = (data['sender'] ?? 'Anonymous').toString();
           final message = (data['message'] ?? '').toString();
@@ -483,8 +483,6 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
   Future<void> _leave() async {
     final room = _room;
     _room = null;
-    // Dispose the data listener before disconnecting — avoids callbacks
-    // firing on a disposed state after we pop.
     _roomListener?.dispose();
     _roomListener = null;
 
