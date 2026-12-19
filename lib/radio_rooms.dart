@@ -12,16 +12,13 @@ import 'package:uuid/uuid.dart';
 // ============================================================
 // GRACEWAY RADIO — LIVE "OPEN LINE" AUDIO ROOMS
 //
-// Audio-only prayer / fellowship rooms using the existing
+// Audio-only prayer/fellowship rooms using the existing
 // graceway-live Worker (/prayer_token + /prayer_* endpoints).
 //
 // Host (broadcaster): speaks by default, sees raised hands,
 //   can invite a listener to speak, revoke, remove, or end.
 // Listener: joins muted, taps "Raise hand" to ask to speak.
 //   When granted, mic unlocks automatically.
-//
-// No video, no waiting room, no camera permission.
-// Works on weak 2G/3G networks (~30 kbps per listener).
 // ============================================================
 
 const String _workerUrl =
@@ -45,16 +42,14 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   final _uuid = const Uuid();
 
   Room? _room;
+  EventsListener<RoomEvent>? _roomListener;
   Timer? _pollTimer;
 
   String _identity = '';
   String _displayName = '';
   String _roomName = '';
-  String _role = ''; // 'host' | 'listener'
+  String _role = '';
   String _hostControlToken = '';
-  String _accessToken = '';
-  String _message = '';
-  String? _error;
 
   bool _busy = false;
   bool _connected = false;
@@ -64,8 +59,23 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   bool _handRaised = false;
   bool _speaking = false;
 
-  // Participant identity → { displayName, role, handRaised }
-  final Map<String, Map<String, dynamic>> _participants = {};
+  final Set<String> _raisedHands = {};
+
+  List<Map<String, dynamic>> get _participants {
+    final room = _room;
+    if (room == null) return [];
+    final result = <Map<String, dynamic>>[];
+    for (final p in room.remoteParticipants.values) {
+      result.add({
+        'identity': p.identity,
+        'displayName': p.name.isNotEmpty ? p.name : p.identity,
+        'role': _roleFromMetadata(p.metadata),
+        'handRaised': _raisedHands.contains(p.identity),
+        'isSpeaking': p.isMicrophoneEnabled,
+      });
+    }
+    return result;
+  }
 
   @override
   void initState() {
@@ -90,6 +100,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     _nameController.dispose();
     _roomCodeController.dispose();
     _pinController.dispose();
+    _roomListener?.dispose();
     final r = _room;
     if (r != null) {
       unawaited(r.disconnect());
@@ -101,7 +112,10 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   // HTTP
   // ----------------------------------------------------------
 
-  Future<Map<String, dynamic>> _post(String endpoint, Map<String, dynamic> data) async {
+  Future<Map<String, dynamic>> _post(
+    String endpoint,
+    Map<String, dynamic> data,
+  ) async {
     http.Response response;
     try {
       response = await http
@@ -126,7 +140,8 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw _RadioApiException(
         response.statusCode,
-        result['error']?.toString() ?? 'Request failed (${response.statusCode}).',
+        result['error']?.toString() ??
+            'Request failed (${response.statusCode}).',
       );
     }
     return result;
@@ -165,11 +180,10 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
 
     setState(() {
       _busy = true;
-      _error = null;
     });
 
     try {
-      final roomCode = 'prayer-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}'.substring(0, 20);
+      final roomCode = 'prayer-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
       final result = await _post('prayer_token', {
         'userId': _identity,
         'roomName': roomCode,
@@ -184,7 +198,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
         displayName: name,
         isHost: true,
         hostControlToken: result['hostControlToken']?.toString() ?? '',
-        accessToken: result['token'].toString(),
       );
 
       _pinController.clear();
@@ -214,7 +227,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
 
     setState(() {
       _busy = true;
-      _error = null;
     });
 
     try {
@@ -231,7 +243,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
         displayName: name,
         isHost: false,
         hostControlToken: '',
-        accessToken: result['token'].toString(),
       );
     } catch (e) {
       _showError(_cleanError(e));
@@ -251,24 +262,21 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     required String displayName,
     required bool isHost,
     required String hostControlToken,
-    required String accessToken,
   }) async {
     if (serverUrl.isEmpty || token.isEmpty) {
       throw Exception('The meeting server address or access token is missing.');
     }
 
-    // Audio-only: only microphone permission needed.
     final micPermission = await Permission.microphone.request();
     if (!micPermission.isGranted) {
       throw Exception(
-        'Microphone permission is required to join an audio room. '
-        'Please allow microphone access in Android settings.',
+        'Microphone permission is required to join an audio room.',
       );
     }
 
     final newRoom = Room(
       roomOptions: const RoomOptions(
-        adaptiveStream: false, // audio-only, no video to adapt
+        adaptiveStream: false,
         dynacast: true,
       ),
     );
@@ -276,17 +284,50 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     try {
       await newRoom.connect(serverUrl, token);
 
-      // Host speaks by default. Listener starts muted.
       if (isHost) {
         await newRoom.localParticipant?.setMicrophoneEnabled(true);
       } else {
         await newRoom.localParticipant?.setMicrophoneEnabled(false);
       }
-      // Never enable camera in an audio room.
       await newRoom.localParticipant?.setCameraEnabled(false);
 
       newRoom.addListener(_onRoomChanged);
-      newRoom.on<ParticipantPermissionsUpdatedEvent>(_onPermissionsUpdated);
+
+      // Use a typed listener instead of room.on<>().
+      final listener = newRoom.createListener();
+      listener.on<ParticipantPermissionsUpdatedEvent>((event) {
+        if (_isHost) return;
+        if (event.participant.identity != _identity) return;
+        final perms = event.participant.permissions;
+        final canPublish = perms.canPublish ?? false;
+        final isPublished =
+            _room?.localParticipant?.isMicrophoneEnabled ?? false;
+
+        if (canPublish && !isPublished) {
+          _enableMicAfterGrant();
+        } else if (!canPublish && isPublished) {
+          _disableMicAfterRevoke();
+        }
+      });
+      listener.on<DataReceivedEvent>((event) {
+        try {
+          final decoded = jsonDecode(utf8.decode(event.data));
+          if (decoded is Map) {
+            final type = decoded['type']?.toString();
+            final id = decoded['identity']?.toString();
+            if (id != null) {
+              if (type == 'hand_raised') {
+                _raisedHands.add(id);
+                if (mounted) setState(() {});
+              } else if (type == 'hand_lowered') {
+                _raisedHands.remove(id);
+                if (mounted) setState(() {});
+              }
+            }
+          }
+        } catch (_) {}
+      });
+      _roomListener = listener;
 
       if (!mounted) {
         await newRoom.disconnect();
@@ -300,16 +341,11 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
         _role = isHost ? 'host' : 'listener';
         _isHost = isHost;
         _hostControlToken = hostControlToken;
-        _accessToken = accessToken;
         _connected = true;
         _micEnabled = isHost;
         _speakerEnabled = true;
         _handRaised = false;
         _speaking = isHost;
-        _message = isHost
-            ? 'You are live. Share the room code with listeners.'
-            : 'You are in the room. Tap "Raise hand" to ask to speak.';
-        _error = null;
       });
 
       _startPolling();
@@ -323,27 +359,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     if (mounted) setState(() {});
   }
 
-  /// When the host grants or revokes publish permission via UpdateParticipant,
-  /// LiveKit fires this event locally. If we're a listener and got publish
-  /// permission, enable mic. If it was revoked, mute and lower hand.
-  void _onPermissionsUpdated(ParticipantPermissionsUpdatedEvent event) {
-    if (_isHost) return;
-    final p = event.participant;
-    if (p.identity != _identity) return;
-
-    final perms = event.permissions;
-    final canPublish = perms.canPublish;
-    final isCurrentlyPublished = _room?.localParticipant?.isMicrophoneEnabled ?? false;
-
-    if (canPublish && !isCurrentlyPublished) {
-      // Host invited us to speak.
-      _enableMicAfterGrant();
-    } else if (!canPublish && isCurrentlyPublished) {
-      // Host revoked speak permission.
-      _disableMicAfterRevoke();
-    }
-  }
-
   Future<void> _enableMicAfterGrant() async {
     try {
       await _room?.localParticipant?.setMicrophoneEnabled(true);
@@ -352,7 +367,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
           _micEnabled = true;
           _speaking = true;
           _handRaised = false;
-          _message = 'You may speak now. Tap "Mute" when done.';
         });
       }
       _showMessage('You are invited to speak.');
@@ -366,7 +380,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
         setState(() {
           _micEnabled = false;
           _speaking = false;
-          _message = 'The host muted you. Tap "Raise hand" to speak again.';
         });
       }
       _showMessage('You were muted by the host.');
@@ -374,51 +387,14 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   }
 
   // ----------------------------------------------------------
-  // POLLING (identity list + hand raise sync)
+  // POLLING
   // ----------------------------------------------------------
 
   void _startPolling() {
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
-      if (!mounted || !_connected) return;
-      _refreshParticipantList();
+      if (mounted && _connected) setState(() {});
     });
-  }
-
-  Future<void> _refreshParticipantList() async {
-    final room = _room;
-    if (room == null) return;
-
-    // Rebuild the participants map from LiveKit metadata.
-    // (For a prayer room we don't need a DO query — LiveKit itself carries
-    // each participant's identity + name + metadata. Metadata is set by the
-    // worker at token mint time. We read handRaised from a local message map
-    // updated via publishData.)
-    final updated = <String, Map<String, dynamic>>{};
-    for (final p in room.remoteParticipants.values) {
-      updated[p.identity] = {
-        'identity': p.identity,
-        'displayName': p.name.isNotEmpty ? p.name : p.identity,
-        'role': _roleFromMetadata(p.metadata),
-        'handRaised': _raisedHands.contains(p.identity),
-        'isSpeaking': p.isMicrophoneEnabled,
-      };
-    }
-    updated[_identity] = {
-      'identity': _identity,
-      'displayName': _displayName,
-      'role': _role,
-      'handRaised': _handRaised,
-      'isSpeaking': _micEnabled,
-    };
-
-    if (mounted) {
-      setState(() {
-        _participants
-          ..clear()
-          ..addAll(updated);
-      });
-    }
   }
 
   String _roleFromMetadata(String? metadata) {
@@ -429,10 +405,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     } catch (_) {}
     return 'listener';
   }
-
-  // Local tracking of who has raised a hand.
-  // In a fuller implementation this would sync via LiveKit publishData.
-  final Set<String> _raisedHands = {};
 
   // ----------------------------------------------------------
   // HAND RAISE (LISTENER)
@@ -493,16 +465,20 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   }
 
   Future<void> _removeListener(String identity) async {
-    final confirmed = await _confirm('Remove listener?',
-        'They will be disconnected from the room.');
+    final confirmed = await _confirm(
+      'Remove listener?',
+      'They will be disconnected from the room.',
+    );
     if (!confirmed) return;
     final ok = await _hostAction('prayer_remove', identity);
     if (ok) _showMessage('Removed.');
   }
 
   Future<void> _endRoom() async {
-    final confirmed = await _confirm('End room?',
-        'All listeners will be disconnected.');
+    final confirmed = await _confirm(
+      'End room?',
+      'All listeners will be disconnected.',
+    );
     if (!confirmed) return;
     try {
       if (_hostControlToken.isNotEmpty) {
@@ -552,10 +528,11 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   // ----------------------------------------------------------
 
   Future<void> _leave() async {
-    if (_isHost) {
-      return _endRoom();
-    }
-    final confirmed = await _confirm('Leave room?', 'You will leave this audio room.');
+    if (_isHost) return _endRoom();
+    final confirmed = await _confirm(
+      'Leave room?',
+      'You will leave this audio room.',
+    );
     if (!confirmed) return;
     await _disconnect();
     _showMessage('You left the room.');
@@ -567,11 +544,12 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     _room = null;
     if (old != null) {
       old.removeListener(_onRoomChanged);
-      old.off<ParticipantPermissionsUpdatedEvent>(_onPermissionsUpdated);
       try {
         await old.disconnect();
       } catch (_) {}
     }
+    _roomListener?.dispose();
+    _roomListener = null;
     _raisedHands.clear();
     if (!mounted) return;
     setState(() {
@@ -583,7 +561,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
       _hostControlToken = '';
       _roomName = '';
       _role = '';
-      _participants.clear();
     });
   }
 
@@ -593,7 +570,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
 
   Future<void> _copyCode() async {
     await Clipboard.setData(ClipboardData(text: _roomName));
-    _showMessage('Room code copied. Share it with listeners.');
+    _showMessage('Room code copied.');
   }
 
   String _cleanError(Object e) {
@@ -603,7 +580,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
 
   void _showError(String msg) {
     if (!mounted) return;
-    setState(() => _error = msg);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(msg), backgroundColor: Colors.red.shade700),
     );
@@ -752,3 +728,331 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
               ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRoom() {
+    final waiting = _participants
+        .where((p) => p['handRaised'] == true)
+        .toList();
+    final others = _participants
+        .where((p) => p['handRaised'] != true)
+        .toList();
+
+    return Column(
+      children: [
+        // Room header
+        Container(
+          padding: const EdgeInsets.all(14),
+          color: Colors.white,
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.circle, color: Colors.green, size: 11),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _isHost ? 'Hosting' : 'Listener',
+                      style: const TextStyle(
+                        color: _blue,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Copy code',
+                    onPressed: _copyCode,
+                    icon: const Icon(Icons.copy, color: _blue),
+                  ),
+                ],
+              ),
+              Row(
+                children: [
+                  const Icon(Icons.headset, color: _gold, size: 16),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      _roomName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+
+        // Participants list
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.all(12),
+            children: [
+              if (waiting.isNotEmpty) ...[
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                  child: Text(
+                    'Raised hands',
+                    style: TextStyle(
+                      color: _gold,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+                for (final p in waiting) _participantTile(p, handRaised: true),
+                const SizedBox(height: 12),
+              ],
+              if (others.isNotEmpty) ...[
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                  child: Text(
+                    'In the room (${others.length + 1})',
+                    style: const TextStyle(
+                      color: _blue,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+                for (final p in others) _participantTile(p, handRaised: false),
+              ],
+              if (_participants.isEmpty && !_isHost)
+                const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text(
+                    'You are the only one here so far. The host will appear soon.',
+                    style: TextStyle(color: Colors.black54),
+                  ),
+                ),
+            ],
+          ),
+        ),
+
+        // Controls bar
+        _buildControls(),
+      ],
+    );
+  }
+
+  Widget _participantTile(Map<String, dynamic> p, {required bool handRaised}) {
+    final identity = p['identity']?.toString() ?? '';
+    final name = p['displayName']?.toString() ?? identity;
+    final isSpeaking = p['isSpeaking'] == true;
+    final isHost = p['role'] == 'host';
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: handRaised
+              ? _gold
+              : Colors.black.withValues(alpha: 0.05),
+        ),
+      ),
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 18,
+            backgroundColor: isHost ? _blue : const Color(0xFFEAF0FF),
+            child: Text(
+              name.isNotEmpty ? name[0].toUpperCase() : '?',
+              style: TextStyle(
+                color: isHost ? _gold : _blue,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        name,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (isHost) ...[
+                      const SizedBox(width: 6),
+                      const Icon(Icons.star, color: _gold, size: 14),
+                    ],
+                    if (handRaised) ...[
+                      const SizedBox(width: 6),
+                      const Icon(Icons.pan_tool, color: _gold, size: 14),
+                    ],
+                  ],
+                ),
+                Text(
+                  isSpeaking ? 'Speaking' : (handRaised ? 'Raised hand' : identity),
+                  style: const TextStyle(fontSize: 11, color: Colors.black54),
+                ),
+              ],
+            ),
+          ),
+          if (_isHost && !isHost) ...[
+            if (handRaised)
+              IconButton(
+                tooltip: 'Grant speak',
+                onPressed: () => _grantSpeak(identity),
+                icon: const Icon(Icons.check_circle, color: Colors.green),
+              ),
+            if (isSpeaking)
+              IconButton(
+                tooltip: 'Mute',
+                onPressed: () => _revokeSpeak(identity),
+                icon: const Icon(Icons.mic_off, color: Colors.red),
+              ),
+            IconButton(
+              tooltip: 'Remove',
+              onPressed: () => _removeListener(identity),
+              icon: const Icon(Icons.person_remove, color: Colors.red),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildControls() {
+    final canSpeak = _isHost || _speaking;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 18),
+      color: _blue,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        children: [
+          if (!_isHost)
+            _controlButton(
+              icon: _handRaised ? Icons.pan_tool : Icons.pan_tool_outlined,
+              label: _handRaised ? 'Lower hand' : 'Raise hand',
+              enabled: true,
+              active: _handRaised,
+              onTap: _toggleHand,
+            ),
+          if (canSpeak)
+            _controlButton(
+              icon: _micEnabled ? Icons.mic : Icons.mic_off,
+              label: _micEnabled ? 'Mute' : 'Unmute',
+              enabled: true,
+              active: _micEnabled,
+              onTap: _toggleMic,
+            ),
+          _controlButton(
+            icon: _speakerEnabled ? Icons.volume_up : Icons.volume_off,
+            label: 'Speaker',
+            enabled: true,
+            active: _speakerEnabled,
+            onTap: _toggleSpeaker,
+          ),
+          _controlButton(
+            icon: Icons.call_end,
+            label: _isHost ? 'End' : 'Leave',
+            enabled: true,
+            active: false,
+            danger: true,
+            onTap: _leave,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _controlButton({
+    required IconData icon,
+    required String label,
+    required bool enabled,
+    required bool active,
+    required VoidCallback onTap,
+    bool danger = false,
+  }) {
+    return InkWell(
+      onTap: enabled ? onTap : null,
+      borderRadius: BorderRadius.circular(14),
+      child: Opacity(
+        opacity: enabled ? 1 : 0.4,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircleAvatar(
+              radius: 24,
+              backgroundColor: danger
+                  ? Colors.red
+                  : active
+                      ? _gold
+                      : Colors.white24,
+              child: Icon(
+                icon,
+                color: active && !danger ? _blue : Colors.white,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              label,
+              style: const TextStyle(color: Colors.white, fontSize: 10),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ----------------------------------------------------------
+  // SMALL UI HELPERS
+  // ----------------------------------------------------------
+
+  Widget _label(String text) {
+    return Text(
+      text,
+      style: const TextStyle(
+        fontWeight: FontWeight.bold,
+        fontSize: 14,
+        color: _blue,
+      ),
+    );
+  }
+
+  Widget _input(
+    TextEditingController controller,
+    String hint,
+    IconData icon, {
+    bool obscure = false,
+  }) {
+    return TextField(
+      controller: controller,
+      obscureText: obscure,
+      autocorrect: false,
+      decoration: InputDecoration(
+        hintText: hint,
+        prefixIcon: Icon(icon, color: _blue),
+        filled: true,
+        fillColor: Colors.white,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(13),
+          borderSide: BorderSide.none,
+        ),
+      ),
+    );
+  }
+}
+
+class _RadioApiException implements Exception {
+  final int status;
+  final String message;
+
+  _RadioApiException(this.status, this.message);
+
+  @override
+  String toString() => 'ApiException($status): $message';
+}
