@@ -277,11 +277,6 @@ jobs:
                   catalog.write_text(text, encoding="utf-8")
                   print(f"Updated catalog AGP/Kotlin in {catalog}")
           PY
-
-          echo "--- Gradle config after upgrade ---"
-          grep -rn "com.android.application\|com.android.tools.build\|org.jetbrains.kotlin\|compileSdk" \
-            android/settings.gradle* android/build.gradle* android/app/build.gradle* \
-            2>/dev/null | head -n 20 || true
       # ------------------------------------------------------------
 
       - name: Get Flutter dependencies
@@ -292,10 +287,6 @@ jobs:
             rm -rf ~/.pub-cache
             flutter pub get
           }
-          echo "Resolved LiveKit version:"
-          flutter pub deps | grep -i livekit_client || true
-          echo "Resolved WebRTC version:"
-          flutter pub deps | grep -i flutter_webrtc || true
 
       - name: Generate Graceway App Icons
         run: |
@@ -347,9 +338,72 @@ jobs:
           print(f"Patched {count} ndkVersion declaration(s) in {path}")
           print("ndkVersion is now:", version)
           PY
-
-          echo "--- Verify ---"
           grep -n "ndkVersion" "$FILE" || true
+
+      # ---------- minSdk version pin ----------
+      - name: Fix minSdk version in Gradle
+        shell: bash
+        run: |
+          set -euo pipefail
+          FILE="android/app/build.gradle.kts"
+          if [ ! -f "$FILE" ]; then
+            FILE="android/app/build.gradle"
+          fi
+          echo "Patching minSdk in $FILE"
+          python3 - "$FILE" "$MIN_SDK_VERSION" <<'PY'
+          import re, sys
+          path, min_sdk = sys.argv[1], int(sys.argv[2])
+          text = open(path, "r", encoding="utf-8").read()
+          is_kts = path.endswith(".kts")
+
+          m = re.search(r'(?m)^\s*defaultConfig\s*\{', text)
+          if not m:
+              raise SystemExit("ERROR: defaultConfig block not found.")
+
+          start = m.start()
+          brace_start = m.end() - 1
+          depth = 0
+          end = None
+          for i in range(brace_start, len(text)):
+              if text[i] == '{':
+                  depth += 1
+              elif text[i] == '}':
+                  depth -= 1
+                  if depth == 0:
+                      end = i + 1
+                      break
+          if end is None:
+              raise SystemExit("ERROR: could not parse defaultConfig block.")
+
+          block = text[start:end]
+
+          if is_kts:
+              line_re = re.compile(r'(?m)^(\s*)minSdk\s*=\s*([^\s#]+)')
+          else:
+              line_re = re.compile(r'(?m)^(\s*)minSdkVersion\s+([^\s#]+)')
+
+          lm = line_re.search(block)
+
+          if lm:
+              value = lm.group(2).strip()
+              literal = int(value) if value.isdigit() else None
+              if literal is not None and literal >= min_sdk:
+                  print(f"minSdk already {literal} in {path} — leaving alone")
+              else:
+                  new_val = f'minSdk = {min_sdk}' if is_kts else f'minSdkVersion {min_sdk}'
+                  new_line = f'{lm.group(1)}{new_val}'
+                  new_block = block[:lm.start()] + new_line + block[lm.end():]
+                  text = text[:start] + new_block + text[end:]
+                  open(path, "w", encoding="utf-8").write(text)
+                  print(f"Raised minSdk to {min_sdk} in {path}")
+          else:
+              insert = f'        minSdk = {min_sdk}\n' if is_kts else f'        minSdkVersion {min_sdk}\n'
+              pos = text.find('{', start)
+              text = text[:pos + 1] + '\n' + insert + text[pos + 1:]
+              open(path, "w", encoding="utf-8").write(text)
+              print(f"Inserted minSdk {min_sdk} in {path}")
+          PY
+          grep -n "minSdk" "$FILE" || true
 
       - name: Build Graceway Release APK
         env:
@@ -363,9 +417,6 @@ jobs:
           export ANDROID_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/$NDK_VERSION"
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
-          ls "$ANDROID_NDK_HOME" | head -n 5
           flutter build apk --release \
             --obfuscate \
             --split-debug-info=build/symbols
