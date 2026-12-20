@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:just_audio_background/just_audio_background.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'helpers.dart';
@@ -12,12 +13,22 @@ import 'live.dart';
 import 'radio_rooms.dart';
 import 'reading_plan.dart';
 import 'find_help.dart';
+import 'media_library.dart';
+import 'mini_player.dart';
 
 const String _installUrl =
     'https://owowa17.github.io/graceway-ministries-app/';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  await JustAudioBackground.init(
+    androidNotificationChannelId: 'com.graceway.ministries.audio',
+    androidNotificationChannelName: 'Graceway Audio',
+    androidNotificationOngoing: true,
+    androidNotificationIcon: 'mipmap/ic_launcher',
+  );
+
   runApp(const GracewayApp());
 }
 
@@ -193,9 +204,16 @@ class _HomeShellState extends State<HomeShell> {
           ),
         ],
       ),
-      body: IndexedStack(
-        index: _index,
-        children: _pages,
+      body: Column(
+        children: [
+          Expanded(
+            child: IndexedStack(
+              index: _index,
+              children: _pages,
+            ),
+          ),
+          const MiniPlayer(),
+        ],
       ),
       floatingActionButton: _index == 0
           ? FloatingActionButton.small(
@@ -562,6 +580,15 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  void _openMediaLibrary() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const MediaLibraryPage(),
+      ),
+    );
+  }
+
   // ==========================================
   // HOME UI
   // ==========================================
@@ -685,6 +712,91 @@ class _HomePageState extends State<HomePage> {
             ),
 
             const SizedBox(height: 24),
+
+            // ==========================================
+            // SERMONS & WORSHIP MEDIA
+            // ==========================================
+
+            Card(
+              elevation: 3,
+              margin: const EdgeInsets.only(bottom: 20),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(
+                  color: kGold.withValues(alpha: 0.55),
+                ),
+              ),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(18),
+                onTap: _openMediaLibrary,
+                child: Padding(
+                  padding: const EdgeInsets.all(18),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const CircleAvatar(
+                            radius: 25,
+                            backgroundColor: kBlue,
+                            child: Icon(
+                              Icons.library_music_outlined,
+                              color: kGold,
+                              size: 28,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          const Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Sermons & Worship Media',
+                                  style: TextStyle(
+                                    color: kBlue,
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                SizedBox(height: 3),
+                                Text(
+                                  'Play worship tracks, sermons & watch videos',
+                                  style: TextStyle(
+                                    color: Colors.black54,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Icon(
+                            Icons.arrow_forward_ios,
+                            color: kGold,
+                            size: 17,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: _openMediaLibrary,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: kBlue,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(
+                              vertical: 13,
+                            ),
+                          ),
+                          icon: const Icon(Icons.play_circle_outline),
+                          label: const Text('Open Media Library'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
 
             // ==========================================
             // GRACEWAY RADIO — LIVE OPEN LINE
