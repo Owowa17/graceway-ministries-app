@@ -9,7 +9,7 @@ class AudioItem {
   final String? artworkUrl;
   final String? album;
 
-  AudioItem({
+  const AudioItem({
     required this.id,
     required this.title,
     required this.artist,
@@ -22,7 +22,8 @@ class AudioItem {
         id: id,
         album: album ?? 'Graceway Media',
         title: title,
-        artUri: artworkUrl != null ? Uri.parse(artworkUrl!) : null,
+        artist: artist,
+        artUri: artworkUrl != null ? Uri.tryParse(artworkUrl!) : null,
       );
 
   AudioSource toAudioSource() => AudioSource.uri(
@@ -45,11 +46,15 @@ class AudioPlayerService {
           : null;
 
   Future<void> playList(List<AudioItem> items, {int startIndex = 0}) async {
-    queue = items;
-    currentIndex = startIndex;
-    final sources = items.map((e) => e.toAudioSource()).toList();
-    await player.setAudioSources(sources, initialIndex: startIndex);
-    player.play();
+    if (items.isEmpty) return;
+    queue = List<AudioItem>.from(items);
+    currentIndex = startIndex.clamp(0, queue.length - 1);
+
+    final sources = queue.map((e) => e.toAudioSource()).toList();
+    final playlist = ConcatenatingAudioSource(children: sources);
+
+    await player.setAudioSource(playlist, initialIndex: currentIndex);
+    await player.play();
   }
 
   Future<void> playSingle(AudioItem item) async {
@@ -59,18 +64,14 @@ class AudioPlayerService {
   Future<void> next() async {
     if (player.hasNext) {
       await player.seekToNext();
-      player.play();
+      await player.play();
     }
   }
 
   Future<void> previous() async {
     if (player.hasPrevious) {
       await player.seekToPrevious();
-      player.play();
+      await player.play();
     }
   }
-
-  Future<void> pause() => player.pause();
-  Future<void> resume() => player.play();
-  Future<void> stop() => player.stop();
 }
