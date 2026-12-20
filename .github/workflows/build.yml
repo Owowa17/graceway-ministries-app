@@ -1,350 +1,128 @@
-#!/usr/bin/env python3
-"""
-Graceway Android project patcher.
-Runs before `flutter build apk` in CI to make the project build reproducibly
-regardless of what `flutter create` generated.
-"""
-import os
-import re
-import sys
-from pathlib import Path
 
-AGP = os.environ.get("AGP_VERSION", "8.12.1")
-GRADLE = os.environ.get("GRADLE_VERSION", "8.13")
-KOTLIN = os.environ.get("KOTLIN_VERSION", "2.2.0")
-COMPILE_SDK = os.environ.get("COMPILE_SDK_VERSION", "36")
-NDK = os.environ.get("NDK_VERSION", "27.0.12077973")
-MIN_SDK = int(os.environ.get("MIN_SDK_VERSION", "23"))
+name: Build Graceway Ministry APK
 
-android = Path("android")
-if not android.exists():
-    sys.exit("ERROR: android/ directory not found.")
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
 
-# ---------------------------------------------------------------
-# 1. gradle.properties: memory, no VFS watch, no SDK auto-download
-# ---------------------------------------------------------------
-props_path = android / "gradle.properties"
-if not props_path.exists():
-    props_path.write_text("", encoding="utf-8")
+permissions:
+  contents: read
 
-lines = props_path.read_text(encoding="utf-8").splitlines()
-props = dict(l.split("=", 1) for l in lines if "=" in l and not l.startswith("#"))
+concurrency:
+  group: graceway-apk-${{ github.ref }}
+  cancel-in-progress: true
 
-props.update({
-    "org.gradle.jvmargs": "-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8",
-    "org.gradle.vfs.watch": "false",
-    "org.gradle.daemon": "false",
-    "org.gradle.parallel": "true",
-    "org.gradle.caching": "true",
-    "android.useAndroidX": "true",
-    "android.enableJetifier": "false",
-    "android.builder.sdkDownload": "false",
-    "kotlin.daemon.jvmargs": "-Xmx2048m",
-})
+env:
+  FLUTTER_VERSION: '3.29.3'
+  NDK_VERSION: '27.0.12077973'
+  MIN_SDK_VERSION: '23'
+  AGP_VERSION: '8.12.1'
+  GRADLE_VERSION: '8.13'
+  KOTLIN_VERSION: '2.2.0'
+  COMPILE_SDK_VERSION: '36'
+  CI: 'true'
+  TERM: 'dumb'
 
-props_path.write_text("\n".join(f"{k}={v}" for k, v in props.items()) + "\n", encoding="utf-8")
-print(f"[1/7] gradle.properties configured ({props_path})")
+jobs:
+  build:
+    name: Build Android APK
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
 
-# ---------------------------------------------------------------
-# 2. AGP / Gradle / Kotlin / compileSdk upgrades
-# ---------------------------------------------------------------
-for path in [android / "settings.gradle.kts", android / "settings.gradle"]:
-    if not path.exists():
-        continue
-    text = path.read_text(encoding="utf-8")
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-    for plugin in ["com.android.application", "com.android.library"]:
-        pattern = (
-            r"""(id\s*\(?\s*["']""" + re.escape(plugin) +
-            r"""["']\s*\)?\s*version\s*["'])[^"']+(["'])"""
-        )
-        text = re.sub(pattern, lambda m: m.group(1) + AGP + m.group(2), text)
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
 
-    pattern2 = r"""(com\.android\.application\s*["']\s*version\s*["'])[^"']+(["'])"""
-    text = re.sub(pattern2, lambda m: m.group(1) + AGP + m.group(2), text)
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
 
-    for plugin in ["org.jetbrains.kotlin.android", "org.jetbrains.kotlin.jvm", "kotlin-android"]:
-        pattern = (
-            r"""(id\s*\(?\s*["']""" + re.escape(plugin) +
-            r"""["']\s*\)?\s*version\s*["'])[^"']+(["'])"""
-        )
-        text = re.sub(pattern, lambda m: m.group(1) + KOTLIN + m.group(2), text)
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
-    path.write_text(text, encoding="utf-8")
-    print(f"[2/7] AGP/Kotlin set in {path}")
+      - name: Install Android SDK components
+        run: bash .github/scripts/install_sdk.sh
 
-for path in [android / "build.gradle.kts", android / "build.gradle"]:
-    if not path.exists():
-        continue
-    text = path.read_text(encoding="utf-8")
-    text = re.sub(r"(com\.android\.tools\.build:gradle:)[0-9.]+", lambda m: m.group(1) + AGP, text)
-    text = re.sub(r"(org\.jetbrains\.kotlin:kotlin-gradle-plugin:)[0-9.]+", lambda m: m.group(1) + KOTLIN, text)
-    text = re.sub(r"""(ext\.kotlin_version\s*=\s*["'])[^"']+(["'])""", lambda m: m.group(1) + KOTLIN + m.group(2), text)
-    path.write_text(text, encoding="utf-8")
-    print(f"[2/7] AGP/Kotlin classpath set in {path}")
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
 
-for path in [android / "app" / "build.gradle.kts", android / "app" / "build.gradle"]:
-    if not path.exists():
-        continue
-    text = path.read_text(encoding="utf-8")
-    is_kts = path.suffix == ".kts"
+      - name: Flutter versions
+        run: |
+          flutter --version
+          java -version
 
-    if is_kts:
-        pattern = r'(?m)^(\s*)compileSdk\s*=.*$'
-        repl = lambda m: f'{m.group(1)}compileSdk = {COMPILE_SDK}'
-    else:
-        pattern = r'(?m)^(\s*)compileSdk(?:Version)?\s+.*$'
-        repl = lambda m: f'{m.group(1)}compileSdk {COMPILE_SDK}'
+      - name: Generate Android platform if missing
+        run: |
+          if [ ! -d android ]; then
+            flutter create . --platforms=android --project-name=graceway_ministries_app
+          else
+            echo "Existing Android project preserved."
+          fi
 
-    text, count = re.subn(pattern, repl, text)
-    if count == 0:
-        m = re.search(r'(?m)^(\s*)android\s*\{', text)
-        if m:
-            line = f'{m.group(1)}    compileSdk = {COMPILE_SDK}' if is_kts else f'{m.group(1)}    compileSdk {COMPILE_SDK}'
-            pos = m.end()
-            text = text[:pos] + "\n" + line + text[pos:]
+      - name: Patch Gradle, Kotlin, SDK versions
+        run: python3 .github/scripts/patch_gradle.py
 
-    path.write_text(text, encoding="utf-8")
-    print(f"[2/7] compileSdk={COMPILE_SDK} set in {path}")
+      - name: Patch manifest and MainActivity
+        run: |
+          python3 .github/scripts/patch_manifest.py
+          python3 .github/scripts/patch_mainactivity.py
 
-wrapper = android / "gradle" / "wrapper" / "gradle-wrapper.properties"
-if wrapper.exists():
-    text = wrapper.read_text(encoding="utf-8")
-    text = re.sub(
-        r"(?m)^distributionUrl=.*$",
-        f"distributionUrl=https\\://services.gradle.org/distributions/gradle-{GRADLE}-all.zip",
-        text,
-    )
-    wrapper.write_text(text, encoding="utf-8")
-    print(f"[2/7] Gradle wrapper set to {GRADLE}")
+      - name: Get Flutter dependencies
+        run: flutter pub get
 
-# ---------------------------------------------------------------
-# 3. AndroidManifest.xml: permissions + AudioService + receiver
-# ---------------------------------------------------------------
-manifest_path = android / "app" / "src" / "main" / "AndroidManifest.xml"
-if not manifest_path.exists():
-    sys.exit(f"ERROR: {manifest_path} not found.")
+      - name: Generate app icons
+        run: |
+          if [ -f assets/icon.png ]; then
+            dart run flutter_launcher_icons
+          else
+            echo "No assets/icon.png, skipping."
+          fi
 
-text = manifest_path.read_text(encoding="utf-8")
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
-permissions = [
-    "android.permission.INTERNET",
-    "android.permission.CAMERA",
-    "android.permission.RECORD_AUDIO",
-    "android.permission.MODIFY_AUDIO_SETTINGS",
-    "android.permission.BLUETOOTH_CONNECT",
-    "android.permission.ACCESS_NETWORK_STATE",
-    "android.permission.WAKE_LOCK",
-    "android.permission.FOREGROUND_SERVICE",
-    "android.permission.FOREGROUND_SERVICE_MICROPHONE",
-    "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
-    "android.permission.POST_NOTIFICATIONS",
-]
+      - name: Build release APK
+        run: |
+          export ANDROID_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          flutter build apk --release --obfuscate --split-debug-info=build/symbols
 
-additions = []
-for p in permissions:
-    if f'android:name="{p}"' not in text:
-        additions.append(f'    <uses-permission android:name="{p}" />')
+      - name: Rename APK
+        run: |
+          set -e
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          test -f "$APK"
+          VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: *//' | tr -d '\r')
+          SHA=$(git rev-parse --short HEAD)
+          mv "$APK" "build/app/outputs/flutter-apk/graceway-${VERSION}-${SHA}.apk"
+          ls -lh build/app/outputs/flutter-apk/
 
-if 'android:name="android.hardware.camera"' not in text:
-    additions.append('    <uses-feature android:name="android.hardware.camera" android:required="false" />')
-
-if 'com.ryanheise.audioservice.AudioService' not in text:
-    additions.append(
-        '    <service\n'
-        '        android:name="com.ryanheise.audioservice.AudioService"\n'
-        '        android:foregroundServiceType="mediaPlayback"\n'
-        '        android:exported="true">\n'
-        '        <intent-filter>\n'
-        '            <action android:name="android.media.browse.MediaBrowserService" />\n'
-        '        </intent-filter>\n'
-        '    </service>'
-    )
-
-if 'com.ryanheise.audioservice.MediaButtonReceiver' not in text:
-    additions.append(
-        '    <receiver\n'
-        '        android:name="com.ryanheise.audioservice.MediaButtonReceiver"\n'
-        '        android:exported="true">\n'
-        '        <intent-filter>\n'
-        '            <action android:name="android.intent.action.MEDIA_BUTTON" />\n'
-        '        </intent-filter>\n'
-        '    </receiver>'
-    )
-
-if additions:
-    if "<application" not in text:
-        sys.exit("ERROR: <application> tag not found in manifest.")
-    text = text.replace("<application", "\n".join(additions) + "\n\n    <application", 1)
-    manifest_path.write_text(text, encoding="utf-8")
-    print(f"[3/7] Manifest updated with {len(additions)} entries")
-else:
-    print("[3/7] Manifest already up to date")
-
-# ---------------------------------------------------------------
-# 4. MainActivity.kt / .java must extend AudioServiceFragmentActivity
-# ---------------------------------------------------------------
-main_kt = next(android.glob("app/src/main/**/MainActivity.kt"), None)
-main_java = next(android.glob("app/src/main/**/MainActivity.java"), None)
-
-if main_kt is not None:
-    pkg_match = re.search(r'(?m)^package\s+([a-zA-Z0-9_.]+)', main_kt.read_text(encoding="utf-8"))
-    pkg = pkg_match.group(1) if pkg_match else "com.example.graceway_ministries_app"
-    main_kt.write_text(
-        f"package {pkg}\n\n"
-        "import com.ryanheise.audioservice.AudioServiceFragmentActivity\n\n"
-        "class MainActivity : AudioServiceFragmentActivity()\n",
-        encoding="utf-8",
-    )
-    print(f"[4/7] {main_kt} rewritten to extend AudioServiceFragmentActivity")
-elif main_java is not None:
-    pkg_match = re.search(r'(?m)^package\s+([a-zA-Z0-9_.]+);?', main_java.read_text(encoding="utf-8"))
-    pkg = pkg_match.group(1) if pkg_match else "com.example.graceway_ministries_app"
-    main_java.write_text(
-        f"package {pkg};\n\n"
-        "import com.ryanheise.audioservice.AudioServiceFragmentActivity;\n\n"
-        "public class MainActivity extends AudioServiceFragmentActivity {\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    print(f"[4/7] {main_java} rewritten to extend AudioServiceFragmentActivity")
-else:
-    ns_match = re.search(r'namespace\s*=\s*"([^"]+)"', (android / "app" / "build.gradle.kts").read_text(encoding="utf-8")) \
-        if (android / "app" / "build.gradle.kts").exists() else None
-    pkg = ns_match.group(1) if ns_match else "com.example.graceway_ministries_app"
-    target = android / "app" / "src" / "main" / "kotlin" / pkg.replace(".", "/") / "MainActivity.kt"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        f"package {pkg}\n\n"
-        "import com.ryanheise.audioservice.AudioServiceFragmentActivity\n\n"
-        "class MainActivity : AudioServiceFragmentActivity()\n",
-        encoding="utf-8",
-    )
-    print(f"[4/7] Created {target}")
-
-# ---------------------------------------------------------------
-# 5. ProGuard keep rules + reference in build.gradle(.kts)
-# ---------------------------------------------------------------
-proguard_path = android / "app" / "proguard-rules.pro"
-proguard_path.write_text(
-    "# just_audio_background / audio_service\n"
-    "-keep class com.ryanheise.** { *; }\n"
-    "-keep class com.ryanheise.audioservice.** { *; }\n"
-    "-dontwarn com.ryanheise.**\n\n"
-    "# ExoPlayer / Media3 (just_audio)\n"
-    "-keep class com.google.android.exoplayer2.** { *; }\n"
-    "-keep class androidx.media3.** { *; }\n"
-    "-dontwarn com.google.android.exoplayer2.**\n"
-    "-dontwarn androidx.media3.**\n\n"
-    "# LiveKit / WebRTC\n"
-    "-keep class io.livekit.** { *; }\n"
-    "-keep class org.webrtc.** { *; }\n"
-    "-dontwarn io.livekit.**\n"
-    "-dontwarn org.webrtc.**\n",
-    encoding="utf-8",
-)
-print(f"[5/7] Wrote {proguard_path}")
-
-for path in [android / "app" / "build.gradle.kts", android / "app" / "build.gradle"]:
-    if not path.exists():
-        continue
-    text = path.read_text(encoding="utf-8")
-    if "proguard-rules.pro" in text:
-        continue
-    if path.suffix == ".kts":
-        if "proguardFiles" not in text:
-            text = re.sub(
-                r'(?s)(getByName\("release"\)\s*\{.*?)(\n\s*\})',
-                r'\1\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")\2',
-                text, count=1,
-            )
-    else:
-        if "proguardFiles" not in text:
-            text = re.sub(
-                r'(?s)(release\s*\{.*?)(\n\s*\})',
-                r'\1\n            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"\2',
-                text, count=1,
-            )
-    path.write_text(text, encoding="utf-8")
-    print(f"[5/7] Referenced proguard-rules.pro in {path}")
-
-# ---------------------------------------------------------------
-# 6. NDK version pin
-# ---------------------------------------------------------------
-for path in [android / "app" / "build.gradle.kts", android / "app" / "build.gradle"]:
-    if not path.exists():
-        continue
-    text = path.read_text(encoding="utf-8")
-    is_kts = path.suffix == ".kts"
-
-    if is_kts:
-        pattern = r'(?m)^(\s*)ndkVersion\s*=.*$'
-        repl = lambda m: f'{m.group(1)}ndkVersion = "{NDK}"'
-    else:
-        pattern = r'(?m)^(\s*)ndkVersion\s+.*$'
-        repl = lambda m: f'{m.group(1)}ndkVersion "{NDK}"'
-
-    text, count = re.subn(pattern, repl, text)
-    if count == 0:
-        m = re.search(r'(?m)^(\s*)android\s*\{', text)
-        if m:
-            line = f'{m.group(1)}    ndkVersion = "{NDK}"' if is_kts else f'{m.group(1)}    ndkVersion "{NDK}"'
-            pos = m.end()
-            text = text[:pos] + "\n" + line + text[pos:]
-    path.write_text(text, encoding="utf-8")
-    print(f"[6/7] ndkVersion={NDK} set in {path}")
-
-# ---------------------------------------------------------------
-# 7. minSdk version pin
-# ---------------------------------------------------------------
-for path in [android / "app" / "build.gradle.kts", android / "app" / "build.gradle"]:
-    if not path.exists():
-        continue
-    text = path.read_text(encoding="utf-8")
-    is_kts = path.suffix == ".kts"
-
-    m = re.search(r'(?m)^\s*defaultConfig\s*\{', text)
-    if not m:
-        continue
-
-    start = m.start()
-    brace_start = m.end() - 1
-    depth = 0
-    end = None
-    for i in range(brace_start, len(text)):
-        if text[i] == '{':
-            depth += 1
-        elif text[i] == '}':
-            depth -= 1
-            if depth == 0:
-                end = i + 1
-                break
-    if end is None:
-        continue
-
-    block = text[start:end]
-
-    if is_kts:
-        line_re = re.compile(r'(?m)^(\s*)minSdk\s*=\s*([^\s#]+)')
-    else:
-        line_re = re.compile(r'(?m)^(\s*)minSdkVersion\s+([^\s#]+)')
-
-    lm = line_re.search(block)
-    if lm:
-        value = lm.group(2).strip()
-        literal = int(value) if value.isdigit() else None
-        if literal is not None and literal >= MIN_SDK:
-            print(f"[7/7] minSdk already {literal} in {path}")
-            continue
-        new_val = f'minSdk = {MIN_SDK}' if is_kts else f'minSdkVersion {MIN_SDK}'
-        new_line = f'{lm.group(1)}{new_val}'
-        new_block = block[:lm.start()] + new_line + block[lm.end():]
-        text = text[:start] + new_block + text[end:]
-    else:
-        insert = f'        minSdk = {MIN_SDK}\n' if is_kts else f'        minSdkVersion {MIN_SDK}\n'
-        pos = text.find('{', start)
-        text = text[:pos + 1] + '\n' + insert + text[pos + 1:]
-    path.write_text(text, encoding="utf-8")
-    print(f"[7/7] minSdk={MIN_SDK} set in {path}")
-
-print("All Android patches applied successfully.")
+      - name: Upload APK
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Graceway-APK-${{ github.sha }}
+          path: build/app/outputs/flutter-apk/graceway-*.apk
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
