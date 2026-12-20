@@ -135,12 +135,40 @@ jobs:
             echo "Existing Android project preserved."
           fi
 
-      - name: Disable Gradle auto-download of SDK components
+      # ---------- FIX 1: harden Gradle properties for CI (memory + no VFS watch) ----------
+      - name: Configure Gradle properties for CI
+        shell: bash
         run: |
-          if [ -f android/gradle.properties ]; then
-            grep -q 'android.builder.sdkDownload' android/gradle.properties || \
-              echo "android.builder.sdkDownload=false" >> android/gradle.properties
+          set -euo pipefail
+          FILE="android/gradle.properties"
+          if [ ! -f "$FILE" ]; then
+            echo "ERROR: $FILE not found"
+            exit 1
           fi
+
+          add_prop() {
+            local key="$1"
+            local val="$2"
+            if grep -q "^${key}=" "$FILE" 2>/dev/null; then
+              sed -i "s|^${key}=.*|${key}=${val}|" "$FILE"
+            else
+              echo "${key}=${val}" >> "$FILE"
+            fi
+          }
+
+          add_prop "org.gradle.jvmargs" "-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
+          add_prop "org.gradle.vfs.watch" "false"
+          add_prop "org.gradle.daemon" "false"
+          add_prop "org.gradle.parallel" "true"
+          add_prop "org.gradle.caching" "true"
+          add_prop "android.useAndroidX" "true"
+          add_prop "android.enableJetifier" "false"
+          add_prop "android.builder.sdkDownload" "false"
+          add_prop "kotlin.daemon.jvmargs" "-Xmx2048m"
+
+          echo "--- gradle.properties ---"
+          cat "$FILE"
+      # --------------------------------------------------------------------------------
 
       # ---------- Upgrade AGP, Gradle, Kotlin, compileSdk ----------
       - name: Upgrade Android Gradle Plugin, Gradle, Kotlin, and compileSdk
@@ -283,8 +311,8 @@ jobs:
             flutter pub get
           }
 
-      # ---------- NEW: Ensure Android permissions are declared ----------
-      - name: Ensure Android permissions are declared
+      # ---------- FIX 2: Android manifest permissions + audio_service service/receiver ----------
+      - name: Configure Android manifest (permissions + AudioService)
         shell: bash
         run: |
           set -euo pipefail
@@ -293,6 +321,7 @@ jobs:
             echo "ERROR: $FILE not found"
             exit 1
           fi
+
           python3 - "$FILE" <<'PY'
           import sys
           path = sys.argv[1]
@@ -308,6 +337,7 @@ jobs:
               "android.permission.WAKE_LOCK",
               "android.permission.FOREGROUND_SERVICE",
               "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+              "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
               "android.permission.POST_NOTIFICATIONS",
           ]
 
@@ -316,9 +346,30 @@ jobs:
               if f'android:name="{p}"' not in text:
                   additions.append(f'    <uses-permission android:name="{p}" />')
 
-          # Optional: declare camera feature as not required
           if 'android:name="android.hardware.camera"' not in text:
-              additions.append('    <uses-feature android:name="android.hardware.camera" android:required="false" />')
+              additions.append(
+                  '    <uses-feature android:name="android.hardware.camera" android:required="false" />'
+              )
+
+          # just_audio_background native service + receiver
+          if 'com.ryanheise.audioservice.AudioService' not in text:
+              additions.append('''    <service
+                  android:name="com.ryanheise.audioservice.AudioService"
+                  android:foregroundServiceType="mediaPlayback"
+                  android:exported="true">
+                  <intent-filter>
+                      <action android:name="android.media.browse.MediaBrowserService" />
+                  </intent-filter>
+              </service>''')
+
+          if 'com.ryanheise.audioservice.MediaButtonReceiver' not in text:
+              additions.append('''    <receiver
+                  android:name="com.ryanheise.audioservice.MediaButtonReceiver"
+                  android:exported="true">
+                  <intent-filter>
+                      <action android:name="android.intent.action.MEDIA_BUTTON" />
+                  </intent-filter>
+              </receiver>''')
 
           if additions:
               if "<application" not in text:
@@ -329,13 +380,138 @@ jobs:
                   1,
               )
               open(path, "w", encoding="utf-8").write(text)
-              print(f"Added {len(additions)} permission/feature lines to {path}")
+              print(f"Updated manifest with {len(additions)} entries")
           else:
-              print("All permissions already present in manifest.")
+              print("Manifest already contains all permissions and services.")
           PY
-          echo "--- Manifest permissions ---"
-          grep -E "uses-permission|uses-feature" "$FILE" || true
-      # ----------------------------------------------------------------
+
+          echo "--- Manifest permissions/services ---"
+          grep -E "uses-permission|uses-feature|AudioService|MediaButtonReceiver" "$FILE" || true
+      # ---------------------------------------------------------------------------------------
+
+      # ---------- FIX 3: MainActivity must extend AudioServiceFragmentActivity ----------
+      - name: Configure MainActivity for just_audio_background
+        shell: bash
+        run: |
+          set -euo pipefail
+          MAIN_KT=$(find android/app/src/main -type f -name "MainActivity.kt" | head -n 1 || true)
+          MAIN_JAVA=$(find android/app/src/main -type f -name "MainActivity.java" | head -n 1 || true)
+
+          if [ -n "$MAIN_KT" ]; then
+            echo "Patching Kotlin MainActivity: $MAIN_KT"
+            python3 - "$MAIN_KT" <<'PY'
+          import re, sys
+          path = sys.argv[1]
+          text = open(path, "r", encoding="utf-8").read()
+
+          pkg_match = re.search(r'(?m)^package\s+([a-zA-Z0-9_.]+)', text)
+          pkg = pkg_match.group(1) if pkg_match else "com.example.graceway_ministries_app"
+
+          new_text = f"""package {pkg}
+
+import com.ryanheise.audioservice.AudioServiceFragmentActivity
+
+class MainActivity : AudioServiceFragmentActivity()
+"""
+          open(path, "w", encoding="utf-8").write(new_text)
+          print(f"Rewrote {path} to extend AudioServiceFragmentActivity")
+          PY
+          elif [ -n "$MAIN_JAVA" ]; then
+            echo "Patching Java MainActivity: $MAIN_JAVA"
+            python3 - "$MAIN_JAVA" <<'PY'
+          import re, sys
+          path = sys.argv[1]
+          text = open(path, "r", encoding="utf-8").read()
+          pkg_match = re.search(r'(?m)^package\s+([a-zA-Z0-9_.]+);?', text)
+          pkg = pkg_match.group(1) if pkg_match else "com.example.graceway_ministries_app"
+
+          new_text = f"""package {pkg};
+
+import com.ryanheise.audioservice.AudioServiceFragmentActivity;
+
+public class MainActivity extends AudioServiceFragmentActivity {{
+}}
+"""
+          open(path, "w", encoding="utf-8").write(new_text)
+          print(f"Rewrote {path} to extend AudioServiceFragmentActivity")
+          PY
+          else
+            echo "WARNING: MainActivity not found — creating Kotlin file"
+            PKG=$(grep -oP 'namespace\s*=\s*"\K[^"]+' android/app/build.gradle.kts 2>/dev/null | head -n 1 || echo "com.example.graceway_ministries_app")
+            DIR="android/app/src/main/kotlin/${PKG//./\/}"
+            mkdir -p "$DIR"
+            cat > "$DIR/MainActivity.kt" <<EOF
+          package $PKG
+
+          import com.ryanheise.audioservice.AudioServiceFragmentActivity
+
+          class MainActivity : AudioServiceFragmentActivity()
+          EOF
+            echo "Created MainActivity at $DIR/MainActivity.kt"
+          fi
+      # ----------------------------------------------------------------------------------
+
+      # ---------- FIX 4: ProGuard keep rules for audio_service / LiveKit ----------
+      - name: Add ProGuard rules for audio_service and LiveKit
+        shell: bash
+        run: |
+          set -euo pipefail
+          FILE="android/app/proguard-rules.pro"
+          cat > "$FILE" <<'EOF'
+          # just_audio_background / audio_service
+          -keep class com.ryanheise.** { *; }
+          -keep class com.ryanheise.audioservice.** { *; }
+          -dontwarn com.ryanheise.**
+
+          # ExoPlayer / Media3 (just_audio)
+          -keep class com.google.android.exoplayer2.** { *; }
+          -keep class androidx.media3.** { *; }
+          -dontwarn com.google.android.exoplayer2.**
+          -dontwarn androidx.media3.**
+
+          # LiveKit / WebRTC
+          -keep class io.livekit.** { *; }
+          -keep class org.webrtc.** { *; }
+          -dontwarn io.livekit.**
+          -dontwarn org.webrtc.**
+          EOF
+          echo "Wrote $FILE"
+
+          # Ensure build.gradle(.kts) references it (if it doesn't already)
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          for path in [Path("android/app/build.gradle.kts"), Path("android/app/build.gradle")]:
+              if not path.exists():
+                  continue
+              text = path.read_text(encoding="utf-8")
+              if "proguard-rules.pro" in text:
+                  print(f"Proguard rules already referenced in {path}")
+                  continue
+
+              if path.suffix == ".kts":
+                  # insert proguardFiles inside release block if not present
+                  if "proguardFiles" not in text:
+                      text = re.sub(
+                          r'(?s)(getByName\("release"\)\s*\{.*?)(\n\s*\})',
+                          r'\1\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")\2',
+                          text,
+                          count=1,
+                      )
+              else:
+                  if "proguardFiles" not in text:
+                      text = re.sub(
+                          r'(?s)(release\s*\{.*?)(\n\s*\})',
+                          r'\1\n            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"\2',
+                          text,
+                          count=1,
+                      )
+
+              path.write_text(text, encoding="utf-8")
+              print(f"Referenced proguard-rules.pro in {path}")
+          PY
+      # ---------------------------------------------------------------------------
 
       - name: Generate Graceway App Icons
         run: |
@@ -462,6 +638,8 @@ jobs:
             -Dorg.gradle.internal.repository.max.tentatives=6
             -Dorg.gradle.internal.repository.initial.backoff=5000
             -Dorg.gradle.daemon=false
+            -Dorg.gradle.vfs.watch=false
+            -Xmx4096m
         run: |
           export ANDROID_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
