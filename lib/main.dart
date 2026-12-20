@@ -22,14 +22,28 @@ const String _installUrl =
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  await JustAudioBackground.init(
-    androidNotificationChannelId: 'com.graceway.ministries.audio',
-    androidNotificationChannelName: 'Graceway Audio',
-    androidNotificationOngoing: true,
-    androidNotificationIcon: 'mipmap/ic_launcher',
-  );
+  // ⚠️ Never block startup on JustAudioBackground.init().
+  // If the native AudioService is missing or slow, the app would
+  // otherwise hang on the splash screen forever.
+  unawaited(_initBackgroundAudio());
 
   runApp(const GracewayApp());
+}
+
+Future<void> _initBackgroundAudio() async {
+  try {
+    await JustAudioBackground.init(
+      androidNotificationChannelId: 'com.graceway.ministries.audio',
+      androidNotificationChannelName: 'Graceway Audio',
+      androidNotificationOngoing: true,
+      androidNotificationIcon: 'mipmap/ic_launcher',
+    ).timeout(const Duration(seconds: 4));
+    debugPrint('JustAudioBackground initialised.');
+  } catch (e) {
+    // Non-fatal. Foreground playback still works; only lockscreen /
+    // background controls are disabled until the native service is fixed.
+    debugPrint('JustAudioBackground init skipped: $e');
+  }
 }
 
 class GracewayApp extends StatelessWidget {
@@ -285,10 +299,6 @@ class _HomePageState extends State<HomePage> {
     _checkStreak();
   }
 
-  // ==========================================
-  // APPS SCRIPT POST - HANDLES REDIRECTS
-  // ==========================================
-
   Future<Map<String, dynamic>> _postToScript(
     Map<String, String> fields, {
     Duration timeout = const Duration(seconds: 15),
@@ -358,10 +368,6 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  // ==========================================
-  // DAILY READING STREAK
-  // ==========================================
-
   Future<void> _checkStreak() async {
     try {
       final data = await _postToScript(
@@ -384,10 +390,6 @@ class _HomePageState extends State<HomePage> {
       debugPrint('Streak error: $e');
     }
   }
-
-  // ==========================================
-  // FETCH DAILY DEVOTIONAL
-  // ==========================================
 
   Future<void> _fetchDevotional() async {
     if (mounted) {
@@ -444,10 +446,6 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  // ==========================================
-  // GENERATE DEVOTIONAL SHORT VIDEO
-  // ==========================================
-
   Future<void> _generateShort() async {
     if (_generatingVideo) return;
 
@@ -492,10 +490,6 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  // ==========================================
-  // SHARE DAILY GRACE VIA WHATSAPP
-  // ==========================================
-
   Future<void> _shareDevotional() async {
     final textToShare =
         '$_title\n\n'
@@ -521,10 +515,6 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  // ==========================================
-  // SHARE APP LINK WITH A FRIEND
-  // ==========================================
-
   Future<void> _shareApp() async {
     const message =
         'Check out the Graceway & Healing Ministries app — '
@@ -548,10 +538,6 @@ class _HomePageState extends State<HomePage> {
       say(context, 'App link copied.');
     }
   }
-
-  // ==========================================
-  // NAVIGATION
-  // ==========================================
 
   void _openReadingPlan() {
     Navigator.push(
@@ -589,10 +575,6 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  // ==========================================
-  // HOME UI
-  // ==========================================
-
   @override
   Widget build(BuildContext context) {
     return SafeArea(
@@ -606,7 +588,6 @@ class _HomePageState extends State<HomePage> {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(16),
           children: [
-            // READING STREAK
             Container(
               padding: const EdgeInsets.all(16),
               margin: const EdgeInsets.only(bottom: 20),
@@ -670,14 +651,12 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
 
-            // MINISTRY LOGO
             const Center(
               child: LogoImage(height: 80),
             ),
 
             const SizedBox(height: 16),
 
-            // PASTOR
             const Center(
               child: CircleAvatar(
                 radius: 40,
@@ -713,10 +692,7 @@ class _HomePageState extends State<HomePage> {
 
             const SizedBox(height: 24),
 
-            // ==========================================
             // SERMONS & WORSHIP MEDIA
-            // ==========================================
-
             Card(
               elevation: 3,
               margin: const EdgeInsets.only(bottom: 20),
@@ -798,10 +774,7 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
 
-            // ==========================================
             // GRACEWAY RADIO — LIVE OPEN LINE
-            // ==========================================
-
             Card(
               elevation: 3,
               margin: const EdgeInsets.only(bottom: 20),
@@ -893,10 +866,7 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
 
-            // ==========================================
             // GRACEWAY FIND HELP
-            // ==========================================
-
             Card(
               elevation: 2,
               margin: const EdgeInsets.only(bottom: 20),
@@ -933,10 +903,7 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
 
-            // ==========================================
             // DAILY DEVOTIONAL
-            // ==========================================
-
             SectionCard(
               title: _title,
               child: Column(
@@ -1049,10 +1016,7 @@ class _HomePageState extends State<HomePage> {
 
             const SizedBox(height: 16),
 
-            // ==========================================
             // SEND TO A FRIEND
-            // ==========================================
-
             Card(
               elevation: 2,
               margin: const EdgeInsets.only(bottom: 20),
