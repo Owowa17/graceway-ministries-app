@@ -15,8 +15,14 @@ dependencies:
   http: ^1.2.0
   url_launcher: ^6.2.6
 
-  # Radio / Daily Grace audio playback
+  # Radio / Daily Grace / Sermons audio playback
   just_audio: ^0.9.44
+  just_audio_background: ^0.0.1-beta.15
+  audio_session: ^0.1.21
+
+  # On-demand video media playback
+  video_player: ^2.9.2
+  chewie: ^1.8.5
 
   # Graceway Radio — Live "Open Line" audio rooms
   livekit_client: ^2.3.0
