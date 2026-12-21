@@ -33,18 +33,15 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      # 1. Checkout source code
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Java 17
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      # 3. Flutter
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -52,7 +49,6 @@ jobs:
           channel: stable
           cache: true
 
-      # 4. Android SDK - corrected setup
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
@@ -60,8 +56,6 @@ jobs:
           accept-android-sdk-licenses: true
           log-accepted-android-sdk-licenses: false
 
-      # 5. Install required Android SDK components
-      # Do not install the obsolete "tools" package.
       - name: Install Android SDK components
         shell: bash
         run: |
@@ -73,9 +67,8 @@ jobs:
             "build-tools;36.0.0" \
             "ndk;${NDK_VERSION}"
 
-          echo "Android SDK components installed successfully."
+          echo "Android SDK installation completed."
 
-      # 6. Cache Gradle
       - name: Cache Gradle
         uses: actions/cache@v4
         with:
@@ -86,17 +79,20 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
-      # 7. Verify tool versions
-      - name: Flutter and Java versions
+      - name: Verify Flutter and Java
         run: |
           flutter --version
           java -version
           sdkmanager --version
 
-      # 8. Generate Android platform if missing
       - name: Generate Android platform if missing
+        shell: bash
         run: |
+          set -e
+
           if [ ! -d android ]; then
+            echo "Generating Android project..."
+
             flutter create . \
               --platforms=android \
               --project-name=graceway_ministries_app
@@ -104,22 +100,17 @@ jobs:
             echo "Existing Android project preserved."
           fi
 
-      # 9. Patch Gradle, Kotlin and SDK versions
-      - name: Patch Gradle, Kotlin, SDK versions
+      - name: Verify Android project
         run: |
-          python3 .github/scripts/patch_gradle.py
+          set -e
 
-      # 10. Patch manifest and MainActivity
-      - name: Patch manifest and MainActivity
-        run: |
-          python3 .github/scripts/patch_manifest.py
-          python3 .github/scripts/patch_mainactivity.py
+          test -f android/app/src/main/AndroidManifest.xml
 
-      # 11. Install Flutter dependencies
+          echo "Android project is ready."
+
       - name: Get Flutter dependencies
         run: flutter pub get
 
-      # 12. Generate app icons
       - name: Generate app icons
         run: |
           if [ -f assets/icon.png ]; then
@@ -128,11 +119,9 @@ jobs:
             echo "No assets/icon.png, skipping."
           fi
 
-      # 13. Analyze Flutter project
       - name: Analyze Flutter project
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
-      # 14. Build release APK
       - name: Build release APK
         shell: bash
         run: |
@@ -148,7 +137,6 @@ jobs:
             --obfuscate \
             --split-debug-info=build/symbols
 
-      # 15. Rename APK
       - name: Rename APK
         shell: bash
         run: |
@@ -156,7 +144,10 @@ jobs:
 
           APK="build/app/outputs/flutter-apk/app-release.apk"
 
-          test -f "$APK"
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: Release APK was not generated."
+            exit 1
+          fi
 
           VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: *//' | tr -d '\r')
           SHA=$(git rev-parse --short HEAD)
@@ -168,7 +159,6 @@ jobs:
           echo "APK successfully created:"
           ls -lh "$OUTPUT"
 
-      # 16. Upload APK to GitHub Actions
       - name: Upload APK
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
