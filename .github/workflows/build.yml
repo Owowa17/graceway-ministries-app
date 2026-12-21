@@ -18,11 +18,10 @@ concurrency:
 env:
   FLUTTER_VERSION: '3.29.3'
   NDK_VERSION: '27.0.12077973'
-  MIN_SDK_VERSION: '23'
-  AGP_VERSION: '8.12.1'
-  GRADLE_VERSION: '8.13'
-  KOTLIN_VERSION: '2.2.0'
   COMPILE_SDK_VERSION: '36'
+  AGP_VERSION: '8.9.1'
+  GRADLE_VERSION: '8.11.1'
+  KOTLIN_VERSION: '2.1.0'
   CI: 'true'
   TERM: 'dumb'
 
@@ -67,7 +66,7 @@ jobs:
             "build-tools;36.0.0" \
             "ndk;${NDK_VERSION}"
 
-          echo "Android SDK installation completed."
+          echo "Android SDK components installed."
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -100,23 +99,143 @@ jobs:
             echo "Existing Android project preserved."
           fi
 
-      - name: Verify Android project
+      - name: Configure Android Gradle versions
+        shell: bash
         run: |
           set -e
 
-          test -f android/app/src/main/AndroidManifest.xml
+          python3 <<'PY'
+          from pathlib import Path
+          import re
 
-          echo "Android project is ready."
+          settings = Path("android/settings.gradle.kts")
+          app_gradle = Path("android/app/build.gradle.kts")
+          wrapper = Path("android/gradle/wrapper/gradle-wrapper.properties")
+
+          for file in (settings, app_gradle, wrapper):
+              if not file.exists():
+                  raise SystemExit(f"Required Gradle file is missing: {file}")
+
+          # Upgrade Android Gradle Plugin and Kotlin plugin.
+          content = settings.read_text()
+
+          content, agp_count = re.subn(
+              r'(id\(["\']com\.android\.application["\']\)\s+version\s+["\'])[^"\']+(["\'])',
+              rf'\g<1>{__import__("os").environ["AGP_VERSION"]}\g<2>',
+              content
+          )
+
+          content, kotlin_count = re.subn(
+              r'(id\(["\']org\.jetbrains\.kotlin\.android["\']\)\s+version\s+["\'])[^"\']+(["\'])',
+              rf'\g<1>{__import__("os").environ["KOTLIN_VERSION"]}\g<2>',
+              content
+          )
+
+          if agp_count != 1:
+              raise SystemExit(
+                  f"Expected one Android Gradle Plugin version, found {agp_count}"
+              )
+
+          if kotlin_count != 1:
+              raise SystemExit(
+                  f"Expected one Kotlin plugin version, found {kotlin_count}"
+              )
+
+          settings.write_text(content)
+
+          # Configure SDK and NDK versions in the app module.
+          content = app_gradle.read_text()
+
+          content, compile_count = re.subn(
+              r'compileSdk\s*=\s*[^\n]+',
+              'compileSdk = 36',
+              content
+          )
+
+          content, ndk_count = re.subn(
+              r'ndkVersion\s*=\s*[^\n]+',
+              'ndkVersion = "27.0.12077973"',
+              content
+          )
+
+          content, min_count = re.subn(
+              r'minSdk\s*=\s*[^\n]+',
+              'minSdk = 23',
+              content
+          )
+
+          if compile_count != 1:
+              raise SystemExit(
+                  f"Expected one compileSdk setting, found {compile_count}"
+              )
+
+          if ndk_count != 1:
+              raise SystemExit(
+                  f"Expected one ndkVersion setting, found {ndk_count}"
+              )
+
+          if min_count != 1:
+              raise SystemExit(
+                  f"Expected one minSdk setting, found {min_count}"
+              )
+
+          app_gradle.write_text(content)
+
+          # Upgrade the Gradle wrapper to the version required by AGP.
+          content = wrapper.read_text()
+
+          content, wrapper_count = re.subn(
+              r'gradle-[0-9.]+-(?:all|bin)\.zip',
+              'gradle-8.11.1-all.zip',
+              content
+          )
+
+          if wrapper_count != 1:
+              raise SystemExit(
+                  f"Expected one Gradle wrapper URL, found {wrapper_count}"
+              )
+
+          wrapper.write_text(content)
+
+          print("Android Gradle configuration updated successfully.")
+          print("AGP: 8.9.1")
+          print("Gradle: 8.11.1")
+          print("Kotlin: 2.1.0")
+          print("Compile SDK: 36")
+          print("NDK: 27.0.12077973")
+          print("Minimum SDK: 23")
+          PY
+
+      - name: Verify Android configuration
+        shell: bash
+        run: |
+          set -e
+
+          echo "Checking Android project files..."
+
+          test -f android/app/src/main/AndroidManifest.xml
+          test -f android/app/build.gradle.kts
+          test -f android/settings.gradle.kts
+          test -f android/gradle/wrapper/gradle-wrapper.properties
+
+          grep -n "compileSdk = 36" android/app/build.gradle.kts
+          grep -n 'ndkVersion = "27.0.12077973"' android/app/build.gradle.kts
+          grep -n "minSdk = 23" android/app/build.gradle.kts
+          grep -n "8.9.1" android/settings.gradle.kts
+          grep -n "8.11.1" android/gradle/wrapper/gradle-wrapper.properties
+
+          echo "Android configuration verified."
 
       - name: Get Flutter dependencies
         run: flutter pub get
 
       - name: Generate app icons
+        shell: bash
         run: |
           if [ -f assets/icon.png ]; then
             dart run flutter_launcher_icons
           else
-            echo "No assets/icon.png, skipping."
+            echo "No assets/icon.png found. Skipping icon generation."
           fi
 
       - name: Analyze Flutter project
