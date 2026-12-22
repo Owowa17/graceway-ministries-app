@@ -260,7 +260,8 @@ class GracewayLivePage extends StatefulWidget {
   State<GracewayLivePage> createState() => _GracewayLivePageState();
 }
 
-class _GracewayLivePageState extends State<GracewayLivePage> {
+class _GracewayLivePageState extends State<GracewayLivePage>
+    with WidgetsBindingObserver {
   lk.Room? _room;
   lk.EventsListener<lk.RoomEvent>? _roomListener;
   bool _connecting = true;
@@ -278,72 +279,102 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) => _start());
   }
 
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _pin = '';
+    _chatController.dispose();
+    _scrollController.dispose();
+    _roomListener?.dispose();
+
+    final room = _room;
+    if (room != null) {
+      room.removeListener(_onRoomChanged);
+      unawaited(room.disconnect().then((_) => room.dispose()));
+    }
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // If the user returned from Android Settings while permissions were
+    // blocked, automatically retry so they don't have to tap anything.
+    if (state == AppLifecycleState.resumed &&
+        _permissionBlocked &&
+        !_connected &&
+        !_connecting) {
+      _retry();
+    }
+  }
+
   // ----------------------------------------------------------
-  // PERMISSIONS — reads current state, then requests only if needed
+  // PERMISSIONS
   // ----------------------------------------------------------
   Future<bool> _requestPermissions() async {
-    PermissionStatus camStatus = await Permission.camera.status;
-    PermissionStatus micStatus = await Permission.microphone.status;
-
-    if (!camStatus.isGranted) {
-      camStatus = await Permission.camera.request();
+    // Request both in one call so Android shows the dialogs together.
+    final List<Permission> toRequest = [];
+    if (!(await Permission.camera.isGranted)) {
+      toRequest.add(Permission.camera);
     }
-    if (!micStatus.isGranted) {
-      micStatus = await Permission.microphone.request();
+    if (!(await Permission.microphone.isGranted)) {
+      toRequest.add(Permission.microphone);
     }
 
-    if (camStatus.isGranted && micStatus.isGranted) {
+    if (toRequest.isNotEmpty) {
+      await toRequest.request();
+    }
+
+    final camOk = await Permission.camera.isGranted;
+    final micOk = await Permission.microphone.isGranted;
+
+    if (camOk && micOk) {
       return true;
     }
 
     if (!mounted) return false;
 
-    final blocked = camStatus.isPermanentlyDenied ||
-        micStatus.isPermanentlyDenied ||
-        camStatus.isRestricted ||
-        micStatus.isRestricted;
-
+    // Always set permissionBlocked so the Open Settings button is shown.
+    // Many OEM Android ROMs report "denied" rather than "permanentlyDenied"
+    // after the user has disabled the permission.
     setState(() {
       _connecting = false;
-      _permissionBlocked = blocked;
-      _status = blocked
-          ? 'Camera or microphone permission is blocked. Open app settings to allow access.'
-          : 'Camera and microphone permissions are required to broadcast.';
+      _permissionBlocked = true;
+      _status =
+          'Camera and microphone permissions are required to broadcast.\n'
+          'Tap Open Settings, then allow Camera and Microphone for Graceway.';
     });
 
-    if (blocked) {
-      final messenger = ScaffoldMessenger.of(context);
-      messenger.showSnackBar(
-        SnackBar(
-          content: const Text('Enable camera and microphone in Settings.'),
-          action: SnackBarAction(
-            label: 'Settings',
-            onPressed: () => openAppSettings(),
-          ),
-        ),
-      );
-    }
     return false;
   }
 
+  // ----------------------------------------------------------
+  // TOKEN
+  // ----------------------------------------------------------
   Future<Map<String, dynamic>> _fetchToken() async {
-    final identity = '${widget.broadcaster ? 'host' : 'viewer'}_${DateTime.now().millisecondsSinceEpoch}';
+    final identity =
+        '${widget.broadcaster ? 'host' : 'viewer'}_${DateTime.now().millisecondsSinceEpoch}';
     final secret = _printableAscii(GracewayLiveConfig.testSecret);
     final pin = widget.broadcaster ? _pin.trim() : '';
 
-    final response = await http.post(
-      Uri.parse('${GracewayLiveConfig.workerUrl}/token'),
-      headers: {'Content-Type': 'application/json', 'X-Graceway-Test-Secret': secret},
-      body: jsonEncode({
-        'roomName': GracewayLiveConfig.roomName,
-        'participantName': identity,
-        'role': widget.broadcaster ? 'broadcaster' : 'viewer',
-        if (widget.broadcaster) 'broadcasterPin': pin,
-      }),
-    ).timeout(const Duration(seconds: 15));
+    final response = await http
+        .post(
+          Uri.parse('${GracewayLiveConfig.workerUrl}/token'),
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Graceway-Test-Secret': secret,
+          },
+          body: jsonEncode({
+            'roomName': GracewayLiveConfig.roomName,
+            'participantName': identity,
+            'role': widget.broadcaster ? 'broadcaster' : 'viewer',
+            if (widget.broadcaster) 'broadcasterPin': pin,
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
 
     Map<String, dynamic>? data;
     try {
@@ -360,6 +391,9 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
     return data;
   }
 
+  // ----------------------------------------------------------
+  // CHAT DATA LISTENER
+  // ----------------------------------------------------------
   void _setupDataListener(lk.Room room) {
     _roomListener = room.createListener();
 
@@ -383,28 +417,32 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
     });
   }
 
+  // ----------------------------------------------------------
+  // START
+  // ----------------------------------------------------------
   Future<void> _start() async {
     try {
+      // 1. Broadcaster: request permissions FIRST, before PIN.
       if (widget.broadcaster) {
-        final pin = await showDialog<String>(
-          context: context,
-          barrierDismissible: false,
-          builder: (_) => const _PinDialog(),
-        );
-        if (!mounted) return;
-        if (pin == null || pin.isEmpty) {
-          setState(() {
-            _connecting = false;
-            _status = 'Go Live cancelled.';
-          });
-          return;
-        }
-        _pin = pin;
-
         final granted = await _requestPermissions();
-        if (!granted || !mounted) {
-          _pin = '';
-          return;
+        if (!granted || !mounted) return;
+
+        // Only ask for PIN if we don't already have one cached (e.g. retry).
+        if (_pin.isEmpty) {
+          final pin = await showDialog<String>(
+            context: context,
+            barrierDismissible: false,
+            builder: (_) => const _PinDialog(),
+          );
+          if (!mounted) return;
+          if (pin == null || pin.isEmpty) {
+            setState(() {
+              _connecting = false;
+              _status = 'Go Live cancelled.';
+            });
+            return;
+          }
+          _pin = pin;
         }
       }
 
@@ -451,7 +489,7 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
       setState(() {
         _connecting = false;
         _connected = false;
-        _status = 'Connection failed: $e';
+        _status = 'Connection failed: ${e.toString().replaceFirst('Exception: ', '')}';
       });
     }
   }
@@ -565,19 +603,10 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
     );
   }
 
-  @override
-  void dispose() {
-    _pin = '';
-    _chatController.dispose();
-    _scrollController.dispose();
-    _roomListener?.dispose();
-
-    final room = _room;
-    if (room != null) {
-      room.removeListener(_onRoomChanged);
-      unawaited(room.disconnect().then((_) => room.dispose()));
-    }
-    super.dispose();
+  Future<void> _openSettings() async {
+    try {
+      await openAppSettings();
+    } catch (_) {}
   }
 
   @override
@@ -594,7 +623,7 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
       body: SafeArea(
         child: Column(
           children: [
-            // VIDEO STREAM
+            // VIDEO STREAM / STATUS AREA
             Expanded(
               flex: 3,
               child: Container(
@@ -613,14 +642,24 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                                     Text(
                                       _status,
                                       textAlign: TextAlign.center,
-                                      style: const TextStyle(color: Colors.white, height: 1.5),
+                                      style: const TextStyle(
+                                          color: Colors.white, height: 1.5),
                                     ),
                                     if (_permissionBlocked) ...[
-                                      const SizedBox(height: 16),
+                                      const SizedBox(height: 18),
                                       FilledButton.icon(
-                                        onPressed: () => openAppSettings(),
+                                        onPressed: _openSettings,
                                         icon: const Icon(Icons.settings),
                                         label: const Text('Open Settings'),
+                                      ),
+                                      const SizedBox(height: 10),
+                                      OutlinedButton(
+                                        style: OutlinedButton.styleFrom(
+                                          foregroundColor: kGold,
+                                          side: const BorderSide(color: kGold),
+                                        ),
+                                        onPressed: _retry,
+                                        child: const Text('Try again'),
                                       ),
                                     ],
                                   ],
@@ -638,36 +677,42 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                 child: Column(
                   children: [
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                       child: Row(
                         children: [
                           if (_connected && widget.broadcaster)
                             const Padding(
                               padding: EdgeInsets.only(right: 8),
-                              child: Icon(Icons.fiber_manual_record, color: Colors.red, size: 16),
+                              child: Icon(Icons.fiber_manual_record,
+                                  color: Colors.red, size: 16),
                             ),
                           Expanded(
                             child: Text(
                               _status,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600),
+                              style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600),
                             ),
                           ),
                           if (!_connecting && !_connected)
                             TextButton(
                               onPressed: _retry,
-                              child: const Text('Try again', style: TextStyle(color: kGold)),
+                              child: const Text('Try again',
+                                  style: TextStyle(color: kGold)),
                             ),
                         ],
                       ),
                     ),
-
                     Expanded(
                       child: _connected
                           ? ListView.builder(
                               controller: _scrollController,
-                              padding: const EdgeInsets.symmetric(horizontal: 16),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 16),
                               itemCount: _chatMessages.length,
                               itemBuilder: (context, index) {
                                 final msg = _chatMessages[index];
@@ -678,11 +723,14 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                                       children: [
                                         TextSpan(
                                           text: '${msg['sender']}: ',
-                                          style: const TextStyle(color: kGold, fontWeight: FontWeight.bold),
+                                          style: const TextStyle(
+                                              color: kGold,
+                                              fontWeight: FontWeight.bold),
                                         ),
                                         TextSpan(
                                           text: msg['message'],
-                                          style: const TextStyle(color: Colors.white),
+                                          style: const TextStyle(
+                                              color: Colors.white),
                                         ),
                                       ],
                                     ),
@@ -691,10 +739,10 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                               },
                             )
                           : const Center(
-                              child: Text('Connect to view chat', style: TextStyle(color: Colors.white54)),
+                              child: Text('Connect to view chat',
+                                  style: TextStyle(color: Colors.white54)),
                             ),
                     ),
-
                     if (_connected)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
@@ -706,18 +754,23 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                                 style: const TextStyle(color: Colors.white),
                                 decoration: InputDecoration(
                                   hintText: 'Say something...',
-                                  hintStyle: const TextStyle(color: Colors.white54),
+                                  hintStyle:
+                                      const TextStyle(color: Colors.white54),
                                   filled: true,
                                   fillColor: Colors.grey.shade900,
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(30), borderSide: BorderSide.none),
+                                  contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 16, vertical: 10),
+                                  border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(30),
+                                      borderSide: BorderSide.none),
                                 ),
                                 onSubmitted: (_) => _sendMessage(),
                               ),
                             ),
                             const SizedBox(width: 8),
                             IconButton(
-                              icon: const Icon(Icons.card_giftcard, color: Colors.grey, size: 28),
+                              icon: const Icon(Icons.card_giftcard,
+                                  color: Colors.grey, size: 28),
                               onPressed: () => _sendGift({}),
                             ),
                             IconButton(
@@ -727,9 +780,9 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                           ],
                         ),
                       ),
-
                     Padding(
-                      padding: const EdgeInsets.only(bottom: 16, left: 16, right: 16),
+                      padding:
+                          const EdgeInsets.only(bottom: 16, left: 16, right: 16),
                       child: Row(
                         children: [
                           if (widget.broadcaster && _connected) ...[
@@ -740,7 +793,9 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                             const SizedBox(width: 8),
                             IconButton.filledTonal(
                               onPressed: _toggleCam,
-                              icon: Icon(_camOn ? Icons.videocam : Icons.videocam_off),
+                              icon: Icon(_camOn
+                                  ? Icons.videocam
+                                  : Icons.videocam_off),
                             ),
                             const SizedBox(width: 12),
                           ],
@@ -749,10 +804,12 @@ class _GracewayLivePageState extends State<GracewayLivePage> {
                               style: FilledButton.styleFrom(
                                 backgroundColor: Colors.red.shade700,
                                 foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(vertical: 12),
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 12),
                               ),
                               onPressed: _leave,
-                              child: Text(widget.broadcaster ? 'End Live' : 'Leave Room'),
+                              child: Text(
+                                  widget.broadcaster ? 'End Live' : 'Leave Room'),
                             ),
                           ),
                         ],
