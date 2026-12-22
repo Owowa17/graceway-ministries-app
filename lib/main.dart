@@ -161,17 +161,33 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
 
+  // Lazy-loaded pages: only instantiate LivePage / CommunityPage
+  // when the user actually opens that tab.
+  final List<Widget?> _pages = List<Widget?>.filled(3, null);
+
   static const List<String> _titles = [
     'Home',
     'Graceway Radio',
     'Community',
   ];
 
-  static const List<Widget> _pages = [
-    HomePage(),
-    LivePage(),
-    CommunityPage(),
-  ];
+  Widget _pageFor(int i) {
+    if (_pages[i] != null) return _pages[i]!;
+
+    Widget w;
+    switch (i) {
+      case 0:
+        w = const HomePage();
+        break;
+      case 1:
+        w = const LivePage();
+        break;
+      default:
+        w = const CommunityPage();
+    }
+    _pages[i] = w;
+    return w;
+  }
 
   void _navigate(Widget page) {
     Navigator.of(context).push(
@@ -223,7 +239,10 @@ class _HomeShellState extends State<HomeShell> {
           Expanded(
             child: IndexedStack(
               index: _index,
-              children: _pages,
+              children: List.generate(3, (i) {
+                if (i == _index) return _pageFor(i);
+                return _pages[i] ?? const SizedBox.shrink();
+              }),
             ),
           ),
           const MiniPlayer(),
@@ -486,18 +505,19 @@ class _HomePageState extends State<HomePage> {
 
     // Success
     if (loaded != null) {
+      final data = loaded; // final + non-null for closure
       try {
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setString('devotional_cache', jsonEncode(loaded));
+        await prefs.setString('devotional_cache', jsonEncode(data));
       } catch (_) {}
 
       if (!mounted) return;
       setState(() {
-        _title = (loaded!['title'] ?? 'Daily Grace').toString();
-        _verse = (loaded['verse'] ?? '').toString();
+        _title = (data['title'] ?? 'Daily Grace').toString();
+        _verse = (data['verse'] ?? '').toString();
         _message =
-            (loaded['message'] ?? 'No message today.').toString();
-        _prayer = (loaded['prayer'] ?? '').toString();
+            (data['message'] ?? 'No message today.').toString();
+        _prayer = (data['prayer'] ?? '').toString();
         _loading = false;
       });
       return;
@@ -511,13 +531,14 @@ class _HomePageState extends State<HomePage> {
         final decoded = jsonDecode(cached);
         if (decoded is Map<String, dynamic> &&
             decoded['status'] == 'success') {
+          final data = decoded; // non-null final for closure
           if (!mounted) return;
           setState(() {
-            _title = (decoded['title'] ?? 'Daily Grace').toString();
-            _verse = (decoded['verse'] ?? '').toString();
+            _title = (data['title'] ?? 'Daily Grace').toString();
+            _verse = (data['verse'] ?? '').toString();
             _message =
-                (decoded['message'] ?? 'No message today.').toString();
-            _prayer = (decoded['prayer'] ?? '').toString();
+                (data['message'] ?? 'No message today.').toString();
+            _prayer = (data['prayer'] ?? '').toString();
             _loading = false;
           });
           return;
