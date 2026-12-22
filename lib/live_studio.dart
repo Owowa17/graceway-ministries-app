@@ -16,7 +16,7 @@ import 'helpers.dart';
 
 class GracewayLiveConfig {
   static const String workerUrl =
-      'https://graceway-live.gracewayandhealingministries.workers.dev';
+      'https://graceway-live-api.gracewayandhealingministries.workers.dev';
   // ⚠️ REMINDER: Rotate this secret in Cloudflare once your app is stable.
   static const String testSecret = 'AmazingJesusgoodeveryday1';
   static const String roomName = 'graceway-live';
