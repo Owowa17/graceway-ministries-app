@@ -24,10 +24,11 @@ dependencies:
   video_player: ^2.9.2
   chewie: ^1.8.5
 
-  # Graceway Radio — Live "Open Line" audio rooms
+  # Graceway Live / Open Line audio rooms
   livekit_client: ^2.3.0
   permission_handler: ^11.3.1
 
+  # App storage and identifiers
   shared_preferences: ^2.2.2
   uuid: ^4.4.2
 
@@ -48,5 +49,4 @@ flutter:
   uses-material-design: true
 
   assets:
-    - assets/
     - assets/audio/offline_worship.mp3
