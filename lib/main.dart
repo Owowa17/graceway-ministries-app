@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:just_audio_background/just_audio_background.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'helpers.dart';
@@ -22,7 +23,7 @@ const String _installUrl =
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // ⚠️ Never block startup on JustAudioBackground.init().
+  // Never block startup on JustAudioBackground.init().
   // If the native AudioService is missing or slow, the app would
   // otherwise hang on the splash screen forever.
   unawaited(_initBackgroundAudio());
@@ -40,8 +41,7 @@ Future<void> _initBackgroundAudio() async {
     ).timeout(const Duration(seconds: 4));
     debugPrint('JustAudioBackground initialised.');
   } catch (e) {
-    // Non-fatal. Foreground playback still works; only lockscreen /
-    // background controls are disabled until the native service is fixed.
+    // Non-fatal. Foreground playback still works.
     debugPrint('JustAudioBackground init skipped: $e');
   }
 }
@@ -167,8 +167,8 @@ class _HomeShellState extends State<HomeShell> {
     'Community',
   ];
 
-  late final List<Widget> _pages = [
-    const HomePage(),
+  static const List<Widget> _pages = [
+    HomePage(),
     LivePage(),
     CommunityPage(),
   ];
@@ -299,6 +299,10 @@ class _HomePageState extends State<HomePage> {
     _checkStreak();
   }
 
+  // ==========================================
+  // APPS SCRIPT POST - HANDLES REDIRECTS
+  // ==========================================
+
   Future<Map<String, dynamic>> _postToScript(
     Map<String, String> fields, {
     Duration timeout = const Duration(seconds: 15),
@@ -312,6 +316,7 @@ class _HomePageState extends State<HomePage> {
       );
 
       request.followRedirects = false;
+      request.headers['Accept'] = 'application/json';
       request.bodyFields = fields;
 
       final streamedResponse =
@@ -329,7 +334,10 @@ class _HomePageState extends State<HomePage> {
         }
 
         final finalResponse = await client
-            .get(Uri.parse(redirectUrl))
+            .get(
+              Uri.parse(redirectUrl),
+              headers: const {'Accept': 'application/json'},
+            )
             .timeout(timeout);
 
         if (finalResponse.statusCode != 200) {
@@ -368,6 +376,10 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  // ==========================================
+  // DAILY READING STREAK
+  // ==========================================
+
   Future<void> _checkStreak() async {
     try {
       final data = await _postToScript(
@@ -391,60 +403,150 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  // ==========================================
+  // FETCH DAILY DEVOTIONAL
+  // (retry + redirect handling + cache + fallback)
+  // ==========================================
+
   Future<void> _fetchDevotional() async {
     if (mounted) {
       setState(() => _loading = true);
     }
 
+    final uri = Uri.parse(kScriptUrl).replace(
+      queryParameters: {'action': 'get_devotional'},
+    );
+
+    final client = http.Client();
+    Map<String, dynamic>? loaded;
+
     try {
-      final res = await http
-          .get(Uri.parse('$kScriptUrl?action=get_devotional'))
-          .timeout(const Duration(seconds: 15));
+      for (var attempt = 1; attempt <= 3 && loaded == null; attempt++) {
+        try {
+          final request = http.Request('GET', uri);
+          request.headers['Accept'] = 'application/json';
+          request.headers['User-Agent'] = 'GracewayApp/1.0 (Android)';
+          request.followRedirects = false;
 
-      if (!mounted) return;
+          final streamed = await client
+              .send(request)
+              .timeout(const Duration(seconds: 20));
 
-      if (res.statusCode == 200) {
-        final decoded = jsonDecode(res.body);
+          http.Response finalRes;
 
-        if (decoded is! Map<String, dynamic>) {
-          throw Exception('Invalid devotional response.');
+          if (streamed.statusCode == 302 ||
+              streamed.statusCode == 303) {
+            final location = streamed.headers['location'];
+            await streamed.stream.drain<void>();
+
+            if (location == null || location.isEmpty) {
+              throw Exception('Redirect without location');
+            }
+
+            finalRes = await client
+                .get(
+                  Uri.parse(location),
+                  headers: const {'Accept': 'application/json'},
+                )
+                .timeout(const Duration(seconds: 20));
+          } else {
+            finalRes = await http.Response.fromStream(streamed);
+          }
+
+          if (finalRes.statusCode == 200) {
+            final body = finalRes.body.trim();
+            if (body.startsWith('{')) {
+              final decoded = jsonDecode(body);
+              if (decoded is Map<String, dynamic> &&
+                  decoded['status'] == 'success') {
+                loaded = decoded;
+                break;
+              }
+            }
+            debugPrint(
+              'Devotional non-JSON (${finalRes.statusCode}): '
+              '${body.length > 120 ? body.substring(0, 120) : body}',
+            );
+          } else {
+            debugPrint('Devotional HTTP ${finalRes.statusCode}');
+          }
+        } catch (e) {
+          debugPrint('Devotional attempt $attempt error: $e');
         }
 
-        if (decoded['status'] == 'success') {
+        if (attempt < 3) {
+          await Future<void>.delayed(Duration(seconds: attempt * 2));
+        }
+      }
+    } finally {
+      client.close();
+    }
+
+    if (!mounted) return;
+
+    // Success
+    if (loaded != null) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('devotional_cache', jsonEncode(loaded));
+      } catch (_) {}
+
+      if (!mounted) return;
+      setState(() {
+        _title = (loaded!['title'] ?? 'Daily Grace').toString();
+        _verse = (loaded['verse'] ?? '').toString();
+        _message =
+            (loaded['message'] ?? 'No message today.').toString();
+        _prayer = (loaded['prayer'] ?? '').toString();
+        _loading = false;
+      });
+      return;
+    }
+
+    // Offline cache fallback
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final cached = prefs.getString('devotional_cache');
+      if (cached != null && cached.isNotEmpty) {
+        final decoded = jsonDecode(cached);
+        if (decoded is Map<String, dynamic> &&
+            decoded['status'] == 'success') {
+          if (!mounted) return;
           setState(() {
             _title = (decoded['title'] ?? 'Daily Grace').toString();
             _verse = (decoded['verse'] ?? '').toString();
             _message =
                 (decoded['message'] ?? 'No message today.').toString();
             _prayer = (decoded['prayer'] ?? '').toString();
+            _loading = false;
           });
-        } else {
-          setState(() {
-            _message =
-                (decoded['message'] ?? 'Unable to load devotional.')
-                    .toString();
-          });
+          return;
         }
-      } else {
-        setState(() {
-          _message = 'HTTP Error: ${res.statusCode}';
-        });
       }
-    } catch (e) {
-      if (!mounted) return;
+    } catch (_) {}
 
-      setState(() {
-        _message =
-            'Could not load devotional. Check your internet connection.';
-      });
-
-      debugPrint('Devotional error: $e');
-    } finally {
-      if (mounted) {
-        setState(() => _loading = false);
-      }
-    }
+    // Built-in fallback so Daily Grace is never blank
+    if (!mounted) return;
+    setState(() {
+      _title = 'Abide in Me';
+      _verse =
+          'I am the vine, ye are the branches: He that abideth in me, '
+          'and I in him, the same bringeth forth much fruit: for without '
+          'me ye can do nothing. (John 15:5)';
+      _message =
+          'You cannot produce spiritual fruit on your own. Stay connected '
+          'to Jesus today. The closer you are to Him, the more your life '
+          'will overflow with goodness.';
+      _prayer =
+          'Jesus, help me to abide in You today. Let Your life flow through '
+          'me to produce good fruit. Amen.';
+      _loading = false;
+    });
   }
+
+  // ==========================================
+  // GENERATE DEVOTIONAL SHORT VIDEO
+  // ==========================================
 
   Future<void> _generateShort() async {
     if (_generatingVideo) return;
@@ -490,6 +592,10 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  // ==========================================
+  // SHARE DAILY GRACE VIA WHATSAPP
+  // ==========================================
+
   Future<void> _shareDevotional() async {
     final textToShare =
         '$_title\n\n'
@@ -515,6 +621,10 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  // ==========================================
+  // SHARE APP LINK WITH A FRIEND
+  // ==========================================
+
   Future<void> _shareApp() async {
     const message =
         'Check out the Graceway & Healing Ministries app — '
@@ -538,6 +648,10 @@ class _HomePageState extends State<HomePage> {
       say(context, 'App link copied.');
     }
   }
+
+  // ==========================================
+  // NAVIGATION
+  // ==========================================
 
   void _openReadingPlan() {
     Navigator.push(
@@ -575,6 +689,10 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  // ==========================================
+  // HOME UI
+  // ==========================================
+
   @override
   Widget build(BuildContext context) {
     return SafeArea(
@@ -588,6 +706,7 @@ class _HomePageState extends State<HomePage> {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(16),
           children: [
+            // READING STREAK
             Container(
               padding: const EdgeInsets.all(16),
               margin: const EdgeInsets.only(bottom: 20),
@@ -651,12 +770,14 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
 
+            // MINISTRY LOGO
             const Center(
               child: LogoImage(height: 80),
             ),
 
             const SizedBox(height: 16),
 
+            // PASTOR
             const Center(
               child: CircleAvatar(
                 radius: 40,
@@ -692,7 +813,10 @@ class _HomePageState extends State<HomePage> {
 
             const SizedBox(height: 24),
 
+            // ==========================================
             // SERMONS & WORSHIP MEDIA
+            // ==========================================
+
             Card(
               elevation: 3,
               margin: const EdgeInsets.only(bottom: 20),
@@ -774,7 +898,10 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
 
+            // ==========================================
             // GRACEWAY RADIO — LIVE OPEN LINE
+            // ==========================================
+
             Card(
               elevation: 3,
               margin: const EdgeInsets.only(bottom: 20),
@@ -866,7 +993,10 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
 
+            // ==========================================
             // GRACEWAY FIND HELP
+            // ==========================================
+
             Card(
               elevation: 2,
               margin: const EdgeInsets.only(bottom: 20),
@@ -903,7 +1033,10 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
 
+            // ==========================================
             // DAILY DEVOTIONAL
+            // ==========================================
+
             SectionCard(
               title: _title,
               child: Column(
@@ -1016,7 +1149,10 @@ class _HomePageState extends State<HomePage> {
 
             const SizedBox(height: 16),
 
+            // ==========================================
             // SEND TO A FRIEND
+            // ==========================================
+
             Card(
               elevation: 2,
               margin: const EdgeInsets.only(bottom: 20),
