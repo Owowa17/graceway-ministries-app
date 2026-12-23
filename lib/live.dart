@@ -1,3 +1,4 @@
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -20,6 +21,12 @@ class GracewayRadioConfig {
 
   static const String tagline =
       'Worship, Prayer and the Word of God.';
+
+  static const Duration requestTimeout =
+      Duration(seconds: 10);
+
+  static const Duration liveCheckInterval =
+      Duration(seconds: 15);
 }
 
 // ============================================================
@@ -37,13 +44,18 @@ class _LivePageState extends State<LivePage> {
   late final AudioPlayer _player;
 
   StreamSubscription<PlayerState>? _stateSub;
+
   Timer? _syncTimer;
+  Timer? _livePollTimer;
 
   bool _loading = true;
   bool _wantPlaying = false;
+
   bool _syncing = false;
   bool _syncRequested = false;
   bool _pendingAutoPlay = false;
+
+  bool _checkingLive = false;
 
   bool _idle = false;
   bool _isOfflineMode = false;
@@ -53,6 +65,7 @@ class _LivePageState extends State<LivePage> {
       DateTime.fromMillisecondsSinceEpoch(0);
 
   String? _errorMessage;
+
   String _program = '';
   String _track = '';
   String _nextText = '';
@@ -60,23 +73,47 @@ class _LivePageState extends State<LivePage> {
   static const String _offlineAsset =
       'assets/audio/offline_worship.mp3';
 
+  // ==========================================================
+  // INITIALIZATION
+  // ==========================================================
+
   @override
   void initState() {
     super.initState();
 
     _player = AudioPlayer();
 
-    _stateSub = _player.playerStateStream.listen((state) {
-      if (state.processingState == ProcessingState.completed &&
-          _wantPlaying) {
-        _scheduleSync(
-          const Duration(seconds: 1),
-          autoPlay: true,
-        );
-      }
-    });
+    _stateSub = _player.playerStateStream.listen(
+      _onPlayerStateChanged,
+    );
 
+    // Check whether Graceway is broadcasting.
+    _checkLiveStatus();
+
+    // Live status is independent of radio playback.
+    _livePollTimer = Timer.periodic(
+      GracewayRadioConfig.liveCheckInterval,
+      (_) => _checkLiveStatus(),
+    );
+
+    // Load the current radio programme.
     _sync(autoPlay: false);
+  }
+
+  // ==========================================================
+  // PLAYER STATE
+  // ==========================================================
+
+  void _onPlayerStateChanged(PlayerState state) {
+    if (!mounted) return;
+
+    if (state.processingState == ProcessingState.completed &&
+        _wantPlaying) {
+      _scheduleSync(
+        const Duration(seconds: 1),
+        autoPlay: true,
+      );
+    }
   }
 
   // ==========================================================
@@ -121,6 +158,44 @@ class _LivePageState extends State<LivePage> {
   }
 
   // ==========================================================
+  // INDEPENDENT LIVEKIT STATUS CHECK
+  // ==========================================================
+
+  Future<void> _checkLiveStatus() async {
+    if (!mounted || _checkingLive) return;
+
+    _checkingLive = true;
+
+    try {
+      final response = await http
+          .get(
+            Uri.parse(
+              '${GracewayRadioConfig.apiUrl}/live_status',
+            ),
+          )
+          .timeout(GracewayRadioConfig.requestTimeout);
+
+      if (response.statusCode != 200) return;
+
+      final dynamic data = jsonDecode(response.body);
+
+      if (data is! Map) return;
+
+      final bool isLive = data['isLive'] == true;
+
+      if (!mounted || isLive == _isLiveNow) return;
+
+      setState(() {
+        _isLiveNow = isLive;
+      });
+    } catch (_) {
+      // Keep the last known status during temporary network errors.
+    } finally {
+      _checkingLive = false;
+    }
+  }
+
+  // ==========================================================
   // RADIO SERVER SYNCHRONISATION
   // ==========================================================
 
@@ -129,7 +204,7 @@ class _LivePageState extends State<LivePage> {
   }) async {
     if (!mounted) return;
 
-    // Do not lose a Play request if another sync is running.
+    // Queue requests instead of running overlapping syncs.
     if (_syncing) {
       _syncRequested = true;
       _pendingAutoPlay =
@@ -148,6 +223,7 @@ class _LivePageState extends State<LivePage> {
     }
 
     try {
+      // Avoid excessive server requests.
       final since = DateTime.now().difference(_lastSync);
 
       if (since < const Duration(seconds: 3)) {
@@ -161,38 +237,6 @@ class _LivePageState extends State<LivePage> {
       _lastSync = DateTime.now();
 
       // ------------------------------------------------------
-      // CHECK GRACEWAY LIVE STATUS
-      // This only controls the Live banner.
-      // It does not control the radio audio stream.
-      // ------------------------------------------------------
-
-      try {
-        final liveResponse = await http
-            .get(
-              Uri.parse(
-                '${GracewayRadioConfig.apiUrl}/live_status',
-              ),
-            )
-            .timeout(const Duration(seconds: 5));
-
-        if (liveResponse.statusCode == 200) {
-          final liveData = jsonDecode(liveResponse.body);
-
-          if (mounted && liveData is Map) {
-            setState(() {
-              _isLiveNow = liveData['isLive'] == true;
-            });
-          }
-        }
-      } catch (_) {
-        if (mounted) {
-          setState(() {
-            _isLiveNow = false;
-          });
-        }
-      }
-
-      // ------------------------------------------------------
       // GET CURRENT RADIO PROGRAMME
       // ------------------------------------------------------
 
@@ -204,7 +248,7 @@ class _LivePageState extends State<LivePage> {
               '${GracewayRadioConfig.apiUrl}/now',
             ),
           )
-          .timeout(const Duration(seconds: 8));
+          .timeout(GracewayRadioConfig.requestTimeout);
 
       if (response.statusCode != 200) {
         throw Exception(
@@ -212,13 +256,15 @@ class _LivePageState extends State<LivePage> {
         );
       }
 
-      final data = jsonDecode(response.body);
+      final dynamic data = jsonDecode(response.body);
 
       if (data is! Map) {
-        throw Exception('Unexpected radio server response');
+        throw Exception(
+          'Unexpected radio server response',
+        );
       }
 
-      final refresh =
+      final int refresh =
           (data['refreshAfter'] as num?)?.toInt() ?? 60;
 
       // ------------------------------------------------------
@@ -227,19 +273,24 @@ class _LivePageState extends State<LivePage> {
 
       if (data['status'] != 'playing') {
         await _player.stop();
+
         await _player.setLoopMode(LoopMode.off);
 
         _wantPlaying = false;
+
+        _isOfflineMode = false;
 
         if (!mounted) return;
 
         setState(() {
           _idle = true;
           _loading = false;
-          _isOfflineMode = false;
+
           _program = '';
           _track = '';
+
           _nextText = _nextLabel(data['next']);
+          _errorMessage = null;
         });
 
         _scheduleSync(
@@ -253,45 +304,87 @@ class _LivePageState extends State<LivePage> {
       }
 
       // ------------------------------------------------------
-      // LOAD RADIO AUDIO STREAM
+      // VALIDATE AUDIO URL
       // ------------------------------------------------------
 
-      final url = data['url']?.toString();
+      final String? url = data['url']?.toString();
 
-      if (url == null || url.isEmpty) {
-        throw Exception('Radio audio URL is missing');
-      }
-
-      final offset =
-          (data['offsetSeconds'] as num?)?.toInt() ?? 0;
-
-      await _player.setLoopMode(LoopMode.off);
-
-      await _player.setUrl(url);
-
-      final elapsedSeconds =
-          stopwatch.elapsed.inSeconds;
-
-      final targetPosition = Duration(
-        seconds: (offset + elapsedSeconds).clamp(0, 86400),
-      );
-
-      await _player.seek(targetPosition);
-
-      // Only play if the listener still wants playback.
-      if (autoPlay && _wantPlaying) {
-        unawaited(
-          _player.play().catchError((_) {}),
+      if (url == null || url.trim().isEmpty) {
+        throw Exception(
+          'Radio audio URL is missing',
         );
       }
 
+      final Uri? audioUri = Uri.tryParse(url);
+
+      if (audioUri == null ||
+          audioUri.scheme != 'https' ||
+          audioUri.host.isEmpty) {
+        throw Exception(
+          'Radio audio URL is invalid',
+        );
+      }
+
+      final int offset =
+          (data['offsetSeconds'] as num?)?.toInt() ?? 0;
+
+      // ------------------------------------------------------
+      // LOAD RADIO AUDIO
+      // ------------------------------------------------------
+
+      await _player.setLoopMode(LoopMode.off);
+
+      // Load the new track.
+      await _player.setUrl(audioUri.toString());
+
+      if (!mounted) return;
+
+      // ------------------------------------------------------
+      // OPTIONAL AUDIO SYNCHRONISATION
+      // ------------------------------------------------------
+
+      final int elapsedSeconds =
+          stopwatch.elapsed.inSeconds;
+
+      final Duration targetPosition = Duration(
+        seconds: (offset + elapsedSeconds)
+            .clamp(0, 86400),
+      );
+
+      // Some servers do not support seeking.
+      // Seeking errors must never prevent audio playback.
+
+      if (targetPosition > Duration.zero) {
+        try {
+          final Duration? duration = _player.duration;
+
+          if (duration == null ||
+              targetPosition < duration) {
+            await _player.seek(targetPosition);
+          }
+        } catch (_) {
+          // Continue from the available starting position.
+        }
+      }
+
+      if (!mounted) return;
+
+      // ------------------------------------------------------
+      // PLAY ONLY WHEN REQUESTED BY THE LISTENER
+      // ------------------------------------------------------
+
       _isOfflineMode = false;
+
+      if (autoPlay && _wantPlaying) {
+        await _player.play();
+      }
 
       if (!mounted) return;
 
       setState(() {
         _idle = false;
         _loading = false;
+
         _errorMessage = null;
 
         _program =
@@ -303,7 +396,10 @@ class _LivePageState extends State<LivePage> {
         _nextText = _nextLabel(data['next']);
       });
 
-      // Continue synchronising while listening.
+      // ------------------------------------------------------
+      // REFRESH WHILE LISTENING
+      // ------------------------------------------------------
+
       if (_wantPlaying) {
         _scheduleSync(
           Duration(
@@ -312,14 +408,19 @@ class _LivePageState extends State<LivePage> {
           autoPlay: true,
         );
       }
-    } catch (_) {
-      await _playOfflineFallback();
+    } catch (error) {
+      if (mounted) {
+        await _playOfflineFallback(
+          error: error,
+        );
+      }
     } finally {
       _syncing = false;
 
-      // Process a Play request that arrived during sync.
+      // Process any Play request received during synchronisation.
       if (mounted && _syncRequested) {
-        final shouldAutoPlay = _pendingAutoPlay;
+        final bool shouldAutoPlay =
+            _pendingAutoPlay;
 
         _syncRequested = false;
         _pendingAutoPlay = false;
@@ -336,19 +437,20 @@ class _LivePageState extends State<LivePage> {
   // OFFLINE WORSHIP FALLBACK
   // ==========================================================
 
-  Future<void> _playOfflineFallback() async {
+  Future<void> _playOfflineFallback({
+    Object? error,
+  }) async {
     try {
       if (!_isOfflineMode) {
         await _player.setAsset(_offlineAsset);
+
         await _player.setLoopMode(LoopMode.one);
       }
 
       _isOfflineMode = true;
 
       if (_wantPlaying) {
-        unawaited(
-          _player.play().catchError((_) {}),
-        );
+        await _player.play();
       }
 
       if (!mounted) return;
@@ -356,15 +458,18 @@ class _LivePageState extends State<LivePage> {
       setState(() {
         _loading = false;
         _idle = false;
+
         _errorMessage = null;
 
         _program = 'OFFLINE MODE';
+
         _track = 'Worship and Encouragement';
 
         _nextText =
             'Waiting for internet to reconnect...';
       });
 
+      // Retry the radio server periodically.
       _scheduleSync(
         const Duration(seconds: 30),
         autoPlay: _wantPlaying,
@@ -384,7 +489,8 @@ class _LivePageState extends State<LivePage> {
 
         _errorMessage =
             'Unable to reach Graceway Radio. '
-            'Please check your internet connection.';
+            'Please check your internet connection '
+            'and try again.';
       });
     }
   }
@@ -396,6 +502,7 @@ class _LivePageState extends State<LivePage> {
   Future<void> _toggle() async {
     if (_wantPlaying) {
       _wantPlaying = false;
+
       _syncTimer?.cancel();
 
       try {
@@ -415,10 +522,13 @@ class _LivePageState extends State<LivePage> {
       setState(() {});
     }
 
+    // Offline worship is already loaded.
     if (_isOfflineMode) {
       try {
         await _player.play();
-      } catch (_) {}
+      } catch (_) {
+        await _playOfflineFallback();
+      }
 
       return;
     }
@@ -427,15 +537,37 @@ class _LivePageState extends State<LivePage> {
   }
 
   // ==========================================================
+  // MANUAL RETRY
+  // ==========================================================
+
+  Future<void> _retryRadio() async {
+    if (!mounted) return;
+
+    _syncTimer?.cancel();
+
+    _lastSync =
+        DateTime.fromMillisecondsSinceEpoch(0);
+
+    if (_isOfflineMode) {
+      try {
+        await _player.stop();
+      } catch (_) {}
+
+      _isOfflineMode = false;
+    }
+
+    await _sync(autoPlay: _wantPlaying);
+  }
+
+  // ==========================================================
   // OPEN GRACEWAY LIVE
-  // Radio pauses while the user watches Graceway Live.
-  // Graceway Live retains video and audio.
   // ==========================================================
 
   Future<void> _openLiveStream() async {
-    final wasPlaying = _wantPlaying;
+    final bool wasPlaying = _wantPlaying;
 
     _wantPlaying = false;
+
     _syncTimer?.cancel();
 
     try {
@@ -446,11 +578,9 @@ class _LivePageState extends State<LivePage> {
       setState(() {});
     }
 
-    final navigator = Navigator.of(context);
-
     if (!mounted) return;
 
-    await navigator.push(
+    await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => const GracewayLivePage(
           broadcaster: false,
@@ -460,7 +590,15 @@ class _LivePageState extends State<LivePage> {
 
     if (wasPlaying && mounted) {
       _wantPlaying = true;
+
+      _lastSync =
+          DateTime.fromMillisecondsSinceEpoch(0);
+
       await _sync(autoPlay: true);
+    }
+
+    if (mounted) {
+      _checkLiveStatus();
     }
   }
 
@@ -483,6 +621,8 @@ class _LivePageState extends State<LivePage> {
   @override
   void dispose() {
     _syncTimer?.cancel();
+
+    _livePollTimer?.cancel();
 
     _stateSub?.cancel();
 
@@ -567,7 +707,8 @@ class _LivePageState extends State<LivePage> {
 
                       const Expanded(
                         child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                          crossAxisAlignment:
+                              CrossAxisAlignment.start,
 
                           children: [
                             Row(
@@ -645,7 +786,9 @@ class _LivePageState extends State<LivePage> {
 
                 boxShadow: [
                   BoxShadow(
-                    color: (_isOfflineMode ? Colors.grey : kBlue)
+                    color: (_isOfflineMode
+                            ? Colors.grey
+                            : kBlue)
                         .withValues(alpha: 0.20),
                     blurRadius: 24,
                     offset: const Offset(0, 12),
@@ -883,9 +1026,7 @@ class _LivePageState extends State<LivePage> {
                     ),
 
                     TextButton.icon(
-                      onPressed: _loading
-                          ? null
-                          : () => _sync(autoPlay: false),
+                      onPressed: _loading ? null : _retryRadio,
 
                       icon: const Icon(
                         Icons.refresh,
@@ -936,7 +1077,6 @@ class _LivePageState extends State<LivePage> {
 
             // ==================================================
             // GRACEWAY LIVE STUDIO
-            // VIDEO AND AUDIO BROADCASTING REMAIN AVAILABLE
             // ==================================================
 
             Container(
