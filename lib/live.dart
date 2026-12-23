@@ -1,11 +1,12 @@
-
 import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_background/just_audio_background.dart';
 
+import 'audio_player_service.dart';
 import 'helpers.dart';
 import 'live_studio.dart';
 
@@ -31,6 +32,7 @@ class GracewayRadioConfig {
 
 // ============================================================
 // GRACEWAY RADIO PAGE — AUDIO ONLY
+// Uses the shared AudioPlayerService player.
 // ============================================================
 
 class LivePage extends StatefulWidget {
@@ -41,7 +43,10 @@ class LivePage extends StatefulWidget {
 }
 
 class _LivePageState extends State<LivePage> {
-  late final AudioPlayer _player;
+  // IMPORTANT:
+  // Never create another AudioPlayer in this page.
+  // Radio, Media Library and Mini Player share this player.
+  AudioPlayer get _player => audioPlayerService.player;
 
   StreamSubscription<PlayerState>? _stateSub;
 
@@ -81,8 +86,7 @@ class _LivePageState extends State<LivePage> {
   void initState() {
     super.initState();
 
-    _player = AudioPlayer();
-
+    // Listen to the shared player.
     _stateSub = _player.playerStateStream.listen(
       _onPlayerStateChanged,
     );
@@ -158,7 +162,7 @@ class _LivePageState extends State<LivePage> {
   }
 
   // ==========================================================
-  // INDEPENDENT LIVEKIT STATUS CHECK
+  // INDEPENDENT LIVE STATUS CHECK
   // ==========================================================
 
   Future<void> _checkLiveStatus() async {
@@ -273,11 +277,9 @@ class _LivePageState extends State<LivePage> {
 
       if (data['status'] != 'playing') {
         await _player.stop();
-
         await _player.setLoopMode(LoopMode.off);
 
         _wantPlaying = false;
-
         _isOfflineMode = false;
 
         if (!mounted) return;
@@ -328,14 +330,31 @@ class _LivePageState extends State<LivePage> {
       final int offset =
           (data['offsetSeconds'] as num?)?.toInt() ?? 0;
 
+      final String programTitle =
+          data['programTitle']?.toString() ??
+              GracewayRadioConfig.stationName;
+
+      final String trackTitle =
+          data['trackTitle']?.toString() ??
+              'Graceway Radio';
+
       // ------------------------------------------------------
-      // LOAD RADIO AUDIO
+      // LOAD RADIO AUDIO WITH BACKGROUND METADATA
       // ------------------------------------------------------
 
       await _player.setLoopMode(LoopMode.off);
 
-      // Load the new track.
-      await _player.setUrl(audioUri.toString());
+      await _player.setAudioSource(
+        AudioSource.uri(
+          audioUri,
+          tag: MediaItem(
+            id: audioUri.toString(),
+            title: trackTitle,
+            artist: programTitle,
+            album: GracewayRadioConfig.stationName,
+          ),
+        ),
+      );
 
       if (!mounted) return;
 
@@ -387,11 +406,8 @@ class _LivePageState extends State<LivePage> {
 
         _errorMessage = null;
 
-        _program =
-            data['programTitle']?.toString() ?? '';
-
-        _track =
-            data['trackTitle']?.toString() ?? '';
+        _program = programTitle;
+        _track = trackTitle;
 
         _nextText = _nextLabel(data['next']);
       });
@@ -442,7 +458,17 @@ class _LivePageState extends State<LivePage> {
   }) async {
     try {
       if (!_isOfflineMode) {
-        await _player.setAsset(_offlineAsset);
+        await _player.setAudioSource(
+          AudioSource.asset(
+            _offlineAsset,
+            tag: const MediaItem(
+              id: 'graceway-offline-worship',
+              title: 'Worship and Encouragement',
+              artist: 'Graceway Radio',
+              album: 'Graceway Offline Worship',
+            ),
+          ),
+        );
 
         await _player.setLoopMode(LoopMode.one);
       }
@@ -474,7 +500,7 @@ class _LivePageState extends State<LivePage> {
         const Duration(seconds: 30),
         autoPlay: _wantPlaying,
       );
-    } catch (_) {
+    } catch (fallbackError) {
       _wantPlaying = false;
       _isOfflineMode = false;
 
@@ -488,10 +514,15 @@ class _LivePageState extends State<LivePage> {
         _loading = false;
 
         _errorMessage =
-            'Unable to reach Graceway Radio. '
+            'Unable to play Graceway Radio. '
             'Please check your internet connection '
-            'and try again.';
+            'and confirm that the offline worship audio '
+            'asset is included in the app.';
       });
+
+      debugPrint(
+        'Graceway Radio fallback error: $fallbackError',
+      );
     }
   }
 
@@ -621,12 +652,13 @@ class _LivePageState extends State<LivePage> {
   @override
   void dispose() {
     _syncTimer?.cancel();
-
     _livePollTimer?.cancel();
 
     _stateSub?.cancel();
 
-    unawaited(_player.dispose());
+    // DO NOT dispose _player.
+    // It belongs to AudioPlayerService and is shared
+    // with Media Library, Mini Player and audio pages.
 
     super.dispose();
   }
