@@ -1,99 +1,114 @@
 import 'package:flutter/material.dart';
-import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_background/just_audio_background.dart';
 
-import 'audio_player_page.dart';
 import 'audio_player_service.dart';
-import 'helpers.dart';
 
 class MiniPlayer extends StatelessWidget {
   const MiniPlayer({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final svc = AudioPlayerService.instance;
-    final player = svc.player;
+    final service = audioPlayerService;
 
-    return StreamBuilder<PlayerState>(
-      stream: player.playerStateStream,
-      builder: (context, snapshot) {
-        final state = snapshot.data;
-        final processing = state?.processingState;
-        final item = svc.current;
+    return AnimatedBuilder(
+      animation: service,
+      builder: (context, _) {
+        final player = service.player;
+        final item = service.currentMediaItem;
+        final hasSource = player.audioSource != null;
 
-        if (processing == null ||
-            processing == ProcessingState.idle ||
-            item == null) {
-          return const SizedBox.shrink();
-        }
+        if (!hasSource) return const SizedBox.shrink();
 
-        final playing = state?.playing ?? false;
+        final title = item?.title ?? 'Graceway Radio';
+        final subtitle = item?.album ?? '';
 
         return Material(
-          elevation: 10,
-          color: kBlue,
-          child: InkWell(
-            onTap: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => AudioPlayerPage(item: item),
+          color: const Color(0xFF14307A),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                LinearProgressIndicator(
+                  value: player.duration != null &&
+                          player.duration!.inMilliseconds > 0
+                      ? player.position.inMilliseconds /
+                          player.duration!.inMilliseconds
+                      : 0,
+                  minHeight: 2,
+                  color: const Color(0xFFC9A24B),
+                  backgroundColor: Colors.white24,
                 ),
-              );
-            },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Row(
-                children: [
-                  const Icon(Icons.music_note, color: kGold, size: 28),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          item.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13,
-                          ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.music_note,
+                        color: Color(0xFFC9A24B),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                              ),
+                            ),
+                            if (subtitle.isNotEmpty)
+                              Text(
+                                subtitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 11,
+                                ),
+                              ),
+                          ],
                         ),
-                        Text(
-                          item.artist,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 11,
+                      ),
+                      if (player.processingState ==
+                              ProcessingState.loading ||
+                          player.processingState ==
+                              ProcessingState.buffering)
+                        const SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Color(0xFFC9A24B),
                           ),
+                        )
+                      else
+                        IconButton(
+                          icon: Icon(
+                            player.playing
+                                ? Icons.pause_circle_filled
+                                : Icons.play_circle_fill,
+                            color: const Color(0xFFC9A24B),
+                            size: 34,
+                          ),
+                          onPressed: service.togglePlayPause,
                         ),
-                      ],
-                    ),
+                      IconButton(
+                        icon: const Icon(Icons.stop, color: Colors.white),
+                        onPressed: service.stop,
+                      ),
+                    ],
                   ),
-                  IconButton(
-                    tooltip: playing ? 'Pause' : 'Play',
-                    icon: Icon(
-                      playing ? Icons.pause : Icons.play_arrow,
-                      color: Colors.white,
-                    ),
-                    onPressed: () =>
-                        playing ? player.pause() : player.play(),
-                  ),
-                  IconButton(
-                    tooltip: 'Close',
-                    icon: const Icon(
-                      Icons.close,
-                      color: Colors.white70,
-                      size: 20,
-                    ),
-                    onPressed: () async {
-                      await player.stop();
-                    },
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         );
