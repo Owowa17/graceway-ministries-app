@@ -1,4 +1,6 @@
 
+import 'dart:async';
+
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
@@ -37,80 +39,216 @@ class AudioPlayerService extends ChangeNotifier {
   static final AudioPlayerService instance =
       AudioPlayerService._();
 
+  // One shared player for the entire application.
   final AudioPlayer player = AudioPlayer();
 
+  // Initialization state.
   bool _initialized = false;
   bool _backgroundReady = false;
 
+  // Prevent simultaneous initialization.
+  Future<void>? _initializationFuture;
+
+  // Retain stream subscriptions.
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+
+  // Error state.
   String? _lastError;
 
+  // Current playlist metadata.
   List<AudioItem> _playlistItems = [];
+
+  // ==========================================================
+  // PUBLIC GETTERS
+  // ==========================================================
+
+  bool get isInitialized => _initialized;
 
   bool get backgroundReady => _backgroundReady;
 
   String? get lastError => _lastError;
 
+  bool get isPlaying => player.playing;
+
+  bool get hasAudioSource => player.audioSource != null;
+
+  Duration get position => player.position;
+
+  Duration? get duration => player.duration;
+
+  Duration get bufferedPosition => player.bufferedPosition;
+
+  int? get currentIndex => player.currentIndex;
+
+  List<AudioItem> get playlistItems =>
+      List<AudioItem>.unmodifiable(_playlistItems);
+
   // Current playlist item.
   AudioItem? get current {
     final index = player.currentIndex;
 
-    if (index == null ||
-        index < 0 ||
-        index >= _playlistItems.length) {
+    if (_playlistItems.isEmpty) {
+      return null;
+    }
+
+    if (index == null) {
       return _playlistItems.length == 1
           ? _playlistItems.first
           : null;
     }
 
+    if (index < 0 || index >= _playlistItems.length) {
+      return null;
+    }
+
     return _playlistItems[index];
   }
 
-  // Initialize audio session.
+  // ==========================================================
+  // INITIALIZATION
+  // ==========================================================
+
   Future<void> init({
     bool backgroundReady = false,
-  }) async {
+  }) {
+    // Do not initialize twice.
     if (_initialized) {
-      if (backgroundReady) {
+      if (backgroundReady && !_backgroundReady) {
         _backgroundReady = true;
+        notifyListeners();
       }
-      return;
+
+      return Future<void>.value();
     }
 
-    _initialized = true;
-    _backgroundReady = backgroundReady;
-
-    try {
-      final session = await AudioSession.instance;
-
-      await session.configure(
-        const AudioSessionConfiguration.music(),
-      );
-    } catch (e) {
-      debugPrint('Audio session error: $e');
+    // Reuse an initialization already in progress.
+    if (_initializationFuture != null) {
+      return _initializationFuture!.then((_) {
+        if (backgroundReady && !_backgroundReady) {
+          _backgroundReady = true;
+          notifyListeners();
+        }
+      });
     }
 
-    player.playerStateStream.listen(
-      (_) => notifyListeners(),
+    _initializationFuture = _initialize(
+      backgroundReady: backgroundReady,
     );
 
-    player.currentIndexStream.listen(
-      (_) => notifyListeners(),
-    );
-
-    player.positionStream.listen(
-      (_) => notifyListeners(),
-    );
-
-    player.durationStream.listen(
-      (_) => notifyListeners(),
-    );
-
-    player.sequenceStateStream.listen(
-      (_) => notifyListeners(),
-    );
+    return _initializationFuture!;
   }
 
-  // Background notification metadata.
+  Future<void> _initialize({
+    required bool backgroundReady,
+  }) async {
+    try {
+      // Configure Android/iOS audio session.
+      try {
+        final session = await AudioSession.instance;
+
+        await session.configure(
+          const AudioSessionConfiguration.music(),
+        );
+      } catch (e) {
+        debugPrint('Graceway audio session error: $e');
+      }
+
+      // Listen for playback state changes.
+      _subscriptions.add(
+        player.playerStateStream.listen(
+          (_) => _notifySafely(),
+          onError: (Object error) {
+            debugPrint('Player state stream error: $error');
+          },
+        ),
+      );
+
+      // Listen for playlist index changes.
+      _subscriptions.add(
+        player.currentIndexStream.listen(
+          (_) => _notifySafely(),
+          onError: (Object error) {
+            debugPrint('Current index stream error: $error');
+          },
+        ),
+      );
+
+      // Listen for playback position changes.
+      _subscriptions.add(
+        player.positionStream.listen(
+          (_) => _notifySafely(),
+          onError: (Object error) {
+            debugPrint('Position stream error: $error');
+          },
+        ),
+      );
+
+      // Listen for duration changes.
+      _subscriptions.add(
+        player.durationStream.listen(
+          (_) => _notifySafely(),
+          onError: (Object error) {
+            debugPrint('Duration stream error: $error');
+          },
+        ),
+      );
+
+      // Listen for sequence changes.
+      _subscriptions.add(
+        player.sequenceStateStream.listen(
+          (_) => _notifySafely(),
+          onError: (Object error) {
+            debugPrint('Sequence stream error: $error');
+          },
+        ),
+      );
+
+      _backgroundReady = backgroundReady;
+      _initialized = true;
+
+      debugPrint('Graceway Audio Player initialized.');
+
+      notifyListeners();
+    } catch (e) {
+      _initialized = false;
+      _backgroundReady = false;
+
+      // Clean up any subscriptions created before failure.
+      await _cancelSubscriptions();
+
+      debugPrint('Graceway audio initialization failed: $e');
+
+      rethrow;
+    } finally {
+      _initializationFuture = null;
+    }
+  }
+
+  // Safely notify listeners.
+  void _notifySafely() {
+    notifyListeners();
+  }
+
+  // ==========================================================
+  // BACKGROUND AUDIO STATUS
+  // ==========================================================
+
+  // Call this only after JustAudioBackground.init()
+  // has successfully completed in main.dart.
+  Future<void> markBackgroundReady() async {
+    await init();
+
+    if (_backgroundReady) return;
+
+    _backgroundReady = true;
+
+    notifyListeners();
+  }
+
+  // ==========================================================
+  // BACKGROUND NOTIFICATION METADATA
+  // ==========================================================
+
   MediaItem _tag({
     required String id,
     required String title,
@@ -123,10 +261,28 @@ class AudioPlayerService extends ChangeNotifier {
       title: title,
       artist: artist,
       album: album,
-      artUri: artworkUrl == null
+      artUri: artworkUrl == null || artworkUrl.trim().isEmpty
           ? null
           : Uri.tryParse(artworkUrl),
     );
+  }
+
+  // ==========================================================
+  // URL VALIDATION
+  // ==========================================================
+
+  Uri _validateNetworkUrl(String url) {
+    final uri = Uri.tryParse(url);
+
+    if (uri == null ||
+        (uri.scheme != 'https' && uri.scheme != 'http') ||
+        uri.host.isEmpty) {
+      throw FormatException(
+        'Invalid audio URL: $url',
+      );
+    }
+
+    return uri;
   }
 
   // ==========================================================
@@ -147,25 +303,13 @@ class AudioPlayerService extends ChangeNotifier {
 
     _lastError = null;
 
-    _playlistItems = List<AudioItem>.unmodifiable(
-      items,
-    );
-
     final safeIndex =
         startIndex.clamp(0, items.length - 1).toInt();
 
     try {
+      // Validate and prepare all playlist sources.
       final sources = items.map((item) {
-        final uri = Uri.tryParse(item.audioUrl);
-
-        if (uri == null ||
-            (uri.scheme != 'https' &&
-                uri.scheme != 'http') ||
-            uri.host.isEmpty) {
-          throw FormatException(
-            'Invalid audio URL: ${item.audioUrl}',
-          );
-        }
+        final uri = _validateNetworkUrl(item.audioUrl);
 
         return AudioSource.uri(
           uri,
@@ -183,10 +327,15 @@ class AudioPlayerService extends ChangeNotifier {
         children: sources,
       );
 
+      // Set playlist before updating local metadata.
       await player.setAudioSource(
         playlist,
         initialIndex: safeIndex,
         initialPosition: Duration.zero,
+      );
+
+      _playlistItems = List<AudioItem>.unmodifiable(
+        items,
       );
 
       await player.play();
@@ -195,7 +344,7 @@ class AudioPlayerService extends ChangeNotifier {
     } catch (e) {
       _lastError = e.toString();
 
-      debugPrint('Playlist error: $e');
+      debugPrint('Graceway playlist error: $e');
 
       notifyListeners();
 
@@ -218,6 +367,17 @@ class AudioPlayerService extends ChangeNotifier {
     try {
       _lastError = null;
 
+      final source = AudioSource.asset(
+        assetPath,
+        tag: _tag(
+          id: id,
+          title: title,
+          album: album,
+        ),
+      );
+
+      await player.setAudioSource(source);
+
       _playlistItems = [
         AudioItem(
           id: id,
@@ -228,24 +388,13 @@ class AudioPlayerService extends ChangeNotifier {
         ),
       ];
 
-      await player.setAudioSource(
-        AudioSource.asset(
-          assetPath,
-          tag: _tag(
-            id: id,
-            title: title,
-            album: album,
-          ),
-        ),
-      );
-
       await player.play();
 
       notifyListeners();
     } catch (e) {
       _lastError = e.toString();
 
-      debugPrint('Asset playback error: $e');
+      debugPrint('Graceway asset playback error: $e');
 
       notifyListeners();
 
@@ -268,14 +417,18 @@ class AudioPlayerService extends ChangeNotifier {
     try {
       _lastError = null;
 
-      final uri = Uri.tryParse(url);
+      final uri = _validateNetworkUrl(url);
 
-      if (uri == null ||
-          (uri.scheme != 'https' &&
-              uri.scheme != 'http') ||
-          uri.host.isEmpty) {
-        throw FormatException('Invalid media URL');
-      }
+      final source = AudioSource.uri(
+        uri,
+        tag: _tag(
+          id: id,
+          title: title,
+          album: album,
+        ),
+      );
+
+      await player.setAudioSource(source);
 
       _playlistItems = [
         AudioItem(
@@ -287,24 +440,13 @@ class AudioPlayerService extends ChangeNotifier {
         ),
       ];
 
-      await player.setAudioSource(
-        AudioSource.uri(
-          uri,
-          tag: _tag(
-            id: id,
-            title: title,
-            album: album,
-          ),
-        ),
-      );
-
       await player.play();
 
       notifyListeners();
     } catch (e) {
       _lastError = e.toString();
 
-      debugPrint('URL playback error: $e');
+      debugPrint('Graceway URL playback error: $e');
 
       notifyListeners();
 
@@ -319,12 +461,24 @@ class AudioPlayerService extends ChangeNotifier {
   Future<void> previous() async {
     if (player.audioSource == null) return;
 
-    final index = player.currentIndex ?? 0;
+    try {
+      final index = player.currentIndex ?? 0;
 
-    if (index > 0) {
-      await player.seekToPrevious();
-    } else {
-      await player.seek(Duration.zero);
+      if (index > 0) {
+        await player.seekToPrevious();
+      } else {
+        await player.seek(Duration.zero);
+      }
+
+      notifyListeners();
+    } catch (e) {
+      _lastError = e.toString();
+
+      debugPrint('Previous track error: $e');
+
+      notifyListeners();
+
+      rethrow;
     }
   }
 
@@ -335,13 +489,26 @@ class AudioPlayerService extends ChangeNotifier {
   Future<void> next() async {
     if (player.audioSource == null) return;
 
-    final index = player.currentIndex ?? 0;
+    try {
+      final index = player.currentIndex ?? 0;
 
-    if (index < _playlistItems.length - 1) {
-      await player.seekToNext();
-    } else {
-      await player.seek(Duration.zero);
-      await player.pause();
+      if (index < _playlistItems.length - 1) {
+        await player.seekToNext();
+      } else {
+        // Stop at the end of the playlist.
+        await player.seek(Duration.zero);
+        await player.pause();
+      }
+
+      notifyListeners();
+    } catch (e) {
+      _lastError = e.toString();
+
+      debugPrint('Next track error: $e');
+
+      notifyListeners();
+
+      rethrow;
     }
   }
 
@@ -355,6 +522,20 @@ class AudioPlayerService extends ChangeNotifier {
     } else if (player.audioSource != null) {
       await player.play();
     }
+
+    notifyListeners();
+  }
+
+  Future<void> play() async {
+    if (player.audioSource == null) return;
+
+    await player.play();
+
+    notifyListeners();
+  }
+
+  Future<void> pause() async {
+    await player.pause();
 
     notifyListeners();
   }
@@ -376,6 +557,8 @@ class AudioPlayerService extends ChangeNotifier {
   // ==========================================================
 
   Future<void> seek(Duration position) async {
+    if (player.audioSource == null) return;
+
     await player.seek(position);
 
     notifyListeners();
@@ -399,9 +582,40 @@ class AudioPlayerService extends ChangeNotifier {
     );
   }
 
-  bool get isPlaying => player.playing;
+  // ==========================================================
+  // PLAYBACK STATE
+  // ==========================================================
+
+  PlayerState get playerState => player.playerState;
+
+  ProcessingState get processingState =>
+      player.processingState;
+
+  bool get isBuffering =>
+      player.processingState == ProcessingState.loading ||
+      player.processingState == ProcessingState.buffering;
+
+  bool get isCompleted =>
+      player.processingState == ProcessingState.completed;
+
+  // ==========================================================
+  // CLEANUP
+  // ==========================================================
+
+  Future<void> _cancelSubscriptions() async {
+    for (final subscription in _subscriptions) {
+      await subscription.cancel();
+    }
+
+    _subscriptions.clear();
+  }
+
+  // The service is a singleton for the lifetime of the app.
+  // Do not call dispose() during normal page navigation.
 }
 
-// Global shared instance.
-final audioPlayerService =
-    AudioPlayerService.instance;
+// ============================================================
+// GLOBAL SHARED INSTANCE
+// ============================================================
+
+final audioPlayerService = AudioPlayerService.instance;
