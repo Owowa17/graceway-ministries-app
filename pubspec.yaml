@@ -43,10 +43,28 @@ flutter_launcher_icons:
   android: true
   ios: false
   image_path: "assets/icon.png"
-  min_sdk_android: 23
+  min_sdk_android: 24
 
 flutter:
   uses-material-design: true
 
   assets:
-    - assets/audio/offline_worship.mp3
+    # Branding images — used by Image.asset() in main.dart
+    # (Previously missing → Logo fell back to church icon,
+    #  Pastor avatar rendered as an empty circle.)
+    - assets/icon.png
+    - assets/pastor.png
+
+    # All audio files: offline_worship.mp3 and any worship tracks.
+    # Folder-level declaration is preferred over a single file.
+    - assets/audio/
+
+    # Local media files for the Media Library (audio + video).
+    #
+    # IMPORTANT: Flutter FAILS TO BUILD if this folder is empty.
+    # Before enabling, create `assets/media/` and drop at least
+    # one file into it (e.g. a 1-byte `.gitkeep`).
+    #
+    # If your Media Library is remote-only (URLs from the Worker's
+    # `/media_list` endpoint), remove the next line.
+    - assets/media/
