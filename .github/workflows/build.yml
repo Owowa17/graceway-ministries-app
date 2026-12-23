@@ -99,7 +99,7 @@ jobs:
             echo "Existing Android project preserved."
           fi
 
-      - name: Configure Android Gradle versions
+      - name: Ensure Android internet permissions
         shell: bash
         run: |
           set -e
@@ -108,26 +108,89 @@ jobs:
           from pathlib import Path
           import re
 
+          manifest = Path(
+              "android/app/src/main/AndroidManifest.xml"
+          )
+
+          if not manifest.exists():
+              raise SystemExit(
+                  "ERROR: AndroidManifest.xml was not found."
+              )
+
+          content = manifest.read_text()
+
+          permissions = [
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+          ]
+
+          for permission in permissions:
+              if not re.search(
+                  r'<uses-permission\b[^>]*android:name\s*=\s*["\']'
+                  + re.escape(permission)
+                  + r'["\']',
+                  content
+              ):
+                  match = re.search(r'<manifest\b[^>]*>', content)
+
+                  if not match:
+                      raise SystemExit(
+                          "ERROR: Could not find manifest opening tag."
+                      )
+
+                  insertion = (
+                      '\n    <uses-permission '
+                      f'android:name="{permission}" />'
+                  )
+
+                  content = (
+                      content[:match.end()]
+                      + insertion
+                      + content[match.end():]
+                  )
+
+                  print(f"Added: {permission}")
+              else:
+                  print(f"Already present: {permission}")
+
+          manifest.write_text(content)
+
+          print("Android network permissions configured.")
+          PY
+
+      - name: Configure Android Gradle versions
+        shell: bash
+        run: |
+          set -e
+
+          python3 <<'PY'
+          from pathlib import Path
+          import re
+          import os
+
           settings = Path("android/settings.gradle.kts")
           app_gradle = Path("android/app/build.gradle.kts")
-          wrapper = Path("android/gradle/wrapper/gradle-wrapper.properties")
+          wrapper = Path(
+              "android/gradle/wrapper/gradle-wrapper.properties"
+          )
 
           for file in (settings, app_gradle, wrapper):
               if not file.exists():
-                  raise SystemExit(f"Required Gradle file is missing: {file}")
+                  raise SystemExit(
+                      f"Required Gradle file is missing: {file}"
+                  )
 
-          # Upgrade Android Gradle Plugin and Kotlin plugin.
           content = settings.read_text()
 
           content, agp_count = re.subn(
               r'(id\(["\']com\.android\.application["\']\)\s+version\s+["\'])[^"\']+(["\'])',
-              rf'\g<1>{__import__("os").environ["AGP_VERSION"]}\g<2>',
+              rf'\g<1>{os.environ["AGP_VERSION"]}\g<2>',
               content
           )
 
           content, kotlin_count = re.subn(
               r'(id\(["\']org\.jetbrains\.kotlin\.android["\']\)\s+version\s+["\'])[^"\']+(["\'])',
-              rf'\g<1>{__import__("os").environ["KOTLIN_VERSION"]}\g<2>',
+              rf'\g<1>{os.environ["KOTLIN_VERSION"]}\g<2>',
               content
           )
 
@@ -143,7 +206,6 @@ jobs:
 
           settings.write_text(content)
 
-          # Configure SDK and NDK versions in the app module.
           content = app_gradle.read_text()
 
           content, compile_count = re.subn(
@@ -181,7 +243,6 @@ jobs:
 
           app_gradle.write_text(content)
 
-          # Upgrade the Gradle wrapper to the version required by AGP.
           content = wrapper.read_text()
 
           content, wrapper_count = re.subn(
@@ -218,13 +279,23 @@ jobs:
           test -f android/settings.gradle.kts
           test -f android/gradle/wrapper/gradle-wrapper.properties
 
+          echo "Checking internet permissions..."
+
+          grep -n 'android.permission.INTERNET' \
+            android/app/src/main/AndroidManifest.xml
+
+          grep -n 'android.permission.ACCESS_NETWORK_STATE' \
+            android/app/src/main/AndroidManifest.xml
+
+          echo "Checking Gradle configuration..."
+
           grep -n "compileSdk = 36" android/app/build.gradle.kts
           grep -n 'ndkVersion = "27.0.12077973"' android/app/build.gradle.kts
           grep -n "minSdk = 23" android/app/build.gradle.kts
           grep -n "8.9.1" android/settings.gradle.kts
           grep -n "8.11.1" android/gradle/wrapper/gradle-wrapper.properties
 
-          echo "Android configuration verified."
+          echo "Android configuration verified successfully."
 
       - name: Get Flutter dependencies
         run: flutter pub get
