@@ -1,4 +1,6 @@
+
 import 'package:flutter/material.dart';
+import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 
 import 'audio_player_service.dart';
@@ -32,8 +34,9 @@ class MiniPlayer extends StatelessWidget {
                 LinearProgressIndicator(
                   value: player.duration != null &&
                           player.duration!.inMilliseconds > 0
-                      ? player.position.inMilliseconds /
-                          player.duration!.inMilliseconds
+                      ? (player.position.inMilliseconds /
+                              player.duration!.inMilliseconds)
+                          .clamp(0.0, 1.0)
                       : 0,
                   minHeight: 2,
                   color: const Color(0xFFC9A24B),
@@ -102,7 +105,10 @@ class MiniPlayer extends StatelessWidget {
                           onPressed: service.togglePlayPause,
                         ),
                       IconButton(
-                        icon: const Icon(Icons.stop, color: Colors.white),
+                        icon: const Icon(
+                          Icons.stop,
+                          color: Colors.white,
+                        ),
                         onPressed: service.stop,
                       ),
                     ],
