@@ -24,20 +24,23 @@ const Color kGreen = Color(0xFF0F7B3F);
 // GOOGLE APPS SCRIPT CONFIGURATION
 // ============================================================
 
-// This endpoint is for devotional, prayer, community and other
-// Apps Script features. It is NOT the Graceway Live API.
+// Original Apps Script deployment URL recovered from
+// the repository's previous working commit.
+//
+// Used by Daily Grace, prayers, community and Find Help.
+// This is NOT the Graceway Live API.
 
 const String kScriptUrl =
-    'https://script.google.com/macros/s/AKfycbwQx6a4y3x9p7v2k8mN1cR5tY0zFhJdLqP3sWnVbA2eK9uT6iO4pXgZcM1/exec';
+    'https://script.google.com/macros/s/AKfycbzOG0G3IHhjpGTLX_-yj73Q70Kc2N-186yxVoo7nGpjWPUCcSFY3HqeLV7sBJZrLOkx/exec';
 
 // ============================================================
-// SHARED POST REQUEST
+// SHARED APPS SCRIPT POST REQUEST
 // ============================================================
 
 Future<Map<String, dynamic>> postToScript(
   Map<String, dynamic> body, {
-  int maxAttempts = 2,
   Duration timeout = const Duration(seconds: 20),
+  int maxAttempts = 2,
 }) async {
   if (maxAttempts < 1 || maxAttempts > 5) {
     throw ArgumentError('maxAttempts must be between 1 and 5.');
@@ -47,16 +50,19 @@ Future<Map<String, dynamic>> postToScript(
     throw ArgumentError('timeout must be greater than zero.');
   }
 
-  final uri = Uri.parse(kScriptUrl);
+  Exception? lastError;
 
-  final encodedBody = body.map(
-    (key, value) => MapEntry(key, value?.toString() ?? ''),
-  );
-
-  Object? lastError;
-
-  for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+  for (var attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
+      final uri = Uri.parse(kScriptUrl);
+
+      final stringBody = body.map(
+        (key, value) => MapEntry(
+          key,
+          value?.toString() ?? '',
+        ),
+      );
+
       final response = await http
           .post(
             uri,
@@ -64,56 +70,68 @@ Future<Map<String, dynamic>> postToScript(
               'Content-Type': 'application/x-www-form-urlencoded',
               'Accept': 'application/json',
             },
-            body: encodedBody,
+            body: stringBody,
           )
           .timeout(timeout);
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw HttpException(
-          'Apps Script returned HTTP ${response.statusCode}.',
+        throw Exception(
+          'Server returned HTTP ${response.statusCode}.',
         );
       }
 
-      final dynamic decoded;
+      final responseBody = response.body.trim();
+
+      if (responseBody.isEmpty) {
+        throw Exception('The server returned an empty response.');
+      }
 
       try {
-        decoded = jsonDecode(response.body);
-      } catch (_) {
-        throw const FormatException(
-          'Apps Script returned an invalid JSON response.',
+        final raw = jsonDecode(responseBody);
+
+        if (raw is! Map) {
+          throw const FormatException(
+            'Server response is not a JSON object.',
+          );
+        }
+
+        return Map<String, dynamic>.from(raw);
+      } on FormatException catch (e) {
+        final preview = responseBody.length > 200
+            ? '${responseBody.substring(0, 200)}...'
+            : responseBody;
+
+        throw Exception(
+          'Invalid server response: $e. Response: $preview',
         );
       }
-
-      if (decoded is! Map) {
-        throw const FormatException(
-          'Apps Script response must be a JSON object.',
-        );
-      }
-
-      return Map<String, dynamic>.from(decoded);
-    } catch (error) {
-      lastError = error;
+    } catch (e) {
+      lastError = e is Exception
+          ? e
+          : Exception(e.toString());
 
       if (attempt < maxAttempts) {
-        await Future.delayed(Duration(seconds: attempt));
+        await Future<void>.delayed(
+          Duration(seconds: attempt),
+        );
       }
     }
   }
 
   throw Exception(
-    'Unable to complete the request after $maxAttempts attempts. '
-    'Please check your internet connection and try again. '
-    'Details: $lastError',
+    'Graceway server error: $lastError',
   );
 }
 
 // ============================================================
-// SHARED SNACKBAR
+// USER-FACING MESSAGE HELPER
 // ============================================================
 
 void say(
   BuildContext context,
   String message, {
+  bool error = false,
+  bool success = false,
   Duration duration = const Duration(seconds: 3),
 }) {
   if (!context.mounted) return;
@@ -128,8 +146,12 @@ void say(
       SnackBar(
         content: Text(message),
         duration: duration,
+        backgroundColor: error
+            ? kRed
+            : success
+                ? kGreen
+                : kBlue,
         behavior: SnackBarBehavior.floating,
-        backgroundColor: kBlue,
       ),
     );
 }
@@ -153,28 +175,27 @@ Future<void> showUrgentHelp(BuildContext context) async {
             ),
             SizedBox(width: 10),
             Expanded(
-              child: Text('Urgent Help'),
+              child: Text('Urgent Support'),
             ),
           ],
         ),
         content: const SingleChildScrollView(
           child: Text(
             'If you or someone else is in immediate danger, '
-            'contact local emergency services or go to the '
+            'contact local emergency services or visit the '
             'nearest hospital.\n\n'
-            'Graceway & Healing Ministries can offer pastoral '
-            'support, prayer and guidance, but this service is '
-            'not an emergency response service.\n\n'
-            'Messages and requests are not monitored 24 hours '
-            'a day, 7 days a week. Please do not wait for an '
-            'app response when urgent medical or safety help '
-            'is needed.',
+            'Graceway & Healing Ministries can provide prayer, '
+            'pastoral support and guidance, but this app is not '
+            'an emergency response service.\n\n'
+            'Support messages are not monitored 24 hours a day, '
+            '7 days a week. Please do not wait for an app response '
+            'when urgent medical or safety assistance is needed.',
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Close'),
+            child: const Text('I Understand'),
           ),
         ],
       );
@@ -191,6 +212,7 @@ class SectionCard extends StatelessWidget {
   final Widget child;
   final Widget? trailing;
   final EdgeInsetsGeometry padding;
+  final EdgeInsetsGeometry margin;
   final VoidCallback? onTap;
 
   const SectionCard({
@@ -199,6 +221,7 @@ class SectionCard extends StatelessWidget {
     required this.child,
     this.trailing,
     this.padding = const EdgeInsets.all(16),
+    this.margin = const EdgeInsets.symmetric(vertical: 7),
     this.onTap,
   });
 
@@ -207,7 +230,7 @@ class SectionCard extends StatelessWidget {
     return Card(
       color: Colors.white,
       elevation: 1,
-      margin: const EdgeInsets.symmetric(vertical: 7),
+      margin: margin,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
       ),
@@ -224,6 +247,8 @@ class SectionCard extends StatelessWidget {
                   Expanded(
                     child: Text(
                       title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: kBlue,
                         fontSize: 16,
@@ -245,5 +270,5 @@ class SectionCard extends StatelessWidget {
 }
 
 // ============================================================
-// END OF SHARED HELPERS
+// END OF GRACEWAY SHARED HELPERS
 // ============================================================
