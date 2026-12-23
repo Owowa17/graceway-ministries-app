@@ -31,7 +31,7 @@ const Duration _audioInitTimeout = Duration(seconds: 4);
 const Duration _streakTotalBudget = Duration(seconds: 10);
 const Duration _videoGenTotalBudget = Duration(seconds: 20);
 const Duration _devotionalTotalBudget = Duration(seconds: 15);
-const Duration _devotionalPerAttempt = Duration(seconds: 10);
+const Duration _devotionalPerAttempt = Duration(seconds: 5);
 
 const String _deviceIdKey = 'device_id';
 const String _devotionalCacheKey = 'devotional_cache';
@@ -207,7 +207,9 @@ Future<String> _getOrCreateDeviceId() async {
 
     return id;
   } catch (_) {
-    final rng = Random.secure();
+    // Fallback: non-secure RNG is fine for a display-only ID.
+    // (Random.secure() throws on Flutter web; Random() does not.)
+    final rng = Random();
 
     return 'viewer-${rng.nextInt(1 << 32)}@graceway.com';
   }
@@ -497,6 +499,7 @@ class _HomePageState extends State<HomePage> {
   bool _loading = true;
   bool _refreshing = false;
   bool _fetching = false;
+  bool _checkingStreak = false;
   bool _generatingVideo = false;
 
   int? _currentStreak;
@@ -560,51 +563,69 @@ class _HomePageState extends State<HomePage> {
   // ============================================================
 
   Future<void> _checkStreak() async {
-    final deviceId = await _getOrCreateDeviceId();
+    if (_checkingStreak) return;
+    _checkingStreak = true;
 
-    if (!mounted) return;
+    try {
+      final deviceId = await _getOrCreateDeviceId();
 
-    for (var attempt = 1; attempt <= 2; attempt++) {
-      try {
-        final data = await _postToScript(
-          {
-            'type': 'check_streak',
-            'email': deviceId,
-          },
-          totalBudget: _streakTotalBudget,
-        );
+      if (!mounted) return;
 
-        if (!mounted) return;
+      final deadline = DateTime.now().add(_streakTotalBudget);
 
-        if (data['status'] == 'success') {
-          final parsed = int.tryParse(
-                data['streak']?.toString() ?? '0',
-              ) ??
-              0;
+      for (var attempt = 1; attempt <= 2; attempt++) {
+        final remaining = deadline.difference(DateTime.now());
 
-          setState(() {
-            _currentStreak = parsed;
-          });
+        if (remaining <= Duration.zero) break;
 
-          return;
+        try {
+          final data = await _postToScript(
+            {
+              'type': 'check_streak',
+              'email': deviceId,
+            },
+            totalBudget: remaining,
+          );
+
+          if (!mounted) return;
+
+          if (data['status'] == 'success') {
+            final parsed = int.tryParse(
+                  data['streak']?.toString() ?? '0',
+                ) ??
+                0;
+
+            setState(() {
+              _currentStreak = parsed;
+            });
+
+            return;
+          }
+        } catch (e) {
+          debugPrint(
+            'Streak attempt $attempt error: $e',
+          );
         }
-      } catch (e) {
-        debugPrint(
-          'Streak attempt $attempt error: $e',
-        );
+
+        if (attempt < 2) {
+          const delay = Duration(seconds: 1);
+          final beforeDelay = deadline.difference(DateTime.now());
+
+          if (beforeDelay > delay) {
+            await Future<void>.delayed(delay);
+          }
+        }
       }
 
-      if (attempt < 2) {
-        await Future<void>.delayed(
-          const Duration(seconds: 1),
-        );
+      // Only fall back to 0 if we have never loaded a value.
+      // A refresh failure must not erase a valid streak.
+      if (mounted && _currentStreak == null) {
+        setState(() {
+          _currentStreak = 0;
+        });
       }
-    }
-
-    if (mounted) {
-      setState(() {
-        _currentStreak = 0;
-      });
+    } finally {
+      _checkingStreak = false;
     }
   }
 
@@ -714,11 +735,6 @@ class _HomePageState extends State<HomePage> {
       }
     } finally {
       client.close();
-    }
-
-    if (!mounted) {
-      _fetching = false;
-      return;
     }
 
     // Successful response: save it locally.
@@ -1047,8 +1063,10 @@ class _HomePageState extends State<HomePage> {
     return SafeArea(
       child: RefreshIndicator(
         onRefresh: () async {
-          await _fetchDevotional();
-          await _checkStreak();
+          await Future.wait([
+            _fetchDevotional(),
+            _checkStreak(),
+          ]);
         },
         color: kBlue,
         child: ListView(
@@ -1418,11 +1436,12 @@ class _HomePageState extends State<HomePage> {
                     )
                   else ...[
                     if (_refreshing)
-                      const Padding(
-                        padding: EdgeInsets.only(bottom: 12),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
                         child: LinearProgressIndicator(
                           color: kGold,
-                          backgroundColor: Colors.transparent,
+                          backgroundColor:
+                              kGold.withValues(alpha: 0.15),
                           minHeight: 2,
                         ),
                       ),
@@ -1601,19 +1620,31 @@ class GivePage extends StatelessWidget {
                 const SizedBox(height: 10),
                 OutlinedButton.icon(
                   onPressed: () async {
-                    await Clipboard.setData(
-                      const ClipboardData(
-                        text: accNumber,
-                      ),
-                    );
+                    try {
+                      await Clipboard.setData(
+                        const ClipboardData(
+                          text: accNumber,
+                        ),
+                      );
 
-                    if (!context.mounted) return;
+                      if (!context.mounted) return;
 
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Account number copied'),
-                      ),
-                    );
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Account number copied'),
+                        ),
+                      );
+                    } catch (_) {
+                      if (!context.mounted) return;
+
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Could not copy — please copy manually.',
+                          ),
+                        ),
+                      );
+                    }
                   },
                   icon: const Icon(
                     Icons.copy,
