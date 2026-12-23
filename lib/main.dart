@@ -31,7 +31,7 @@ const Duration _audioInitTimeout = Duration(seconds: 4);
 const Duration _streakTotalBudget = Duration(seconds: 10);
 const Duration _videoGenTotalBudget = Duration(seconds: 20);
 const Duration _devotionalTotalBudget = Duration(seconds: 15);
-const Duration _devotionalPerAttempt = Duration(seconds: 5);
+const Duration _devotionalPerAttempt = Duration(seconds: 6);
 
 const String _deviceIdKey = 'device_id';
 const String _devotionalCacheKey = 'devotional_cache';
@@ -43,7 +43,6 @@ const String _devotionalCacheKey = 'devotional_cache';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Do not block app startup while audio initialises.
   unawaited(_initBackgroundAudio());
 
   runApp(const GracewayApp());
@@ -69,15 +68,6 @@ Future<void> _initBackgroundAudio() async {
 // Redirects + response-body timeout
 // ============================================================
 
-/// Sends [initial] and manually follows 301/302/303 redirects as GET.
-///
-/// The request is limited by both:
-/// - [timeout], which limits this individual attempt.
-/// - [deadline], which limits the complete operation.
-///
-/// The shorter remaining duration is always used.
-///
-/// Response-body collection is also timed out.
 Future<http.Response> _sendAndFollowRedirects({
   required http.Client client,
   required http.BaseRequest initial,
@@ -117,22 +107,17 @@ Future<http.Response> _sendAndFollowRedirects({
     throw TimeoutException('HTTP request timed out.');
   }
 
-  final streamed = await client
-      .send(initial)
-      .timeout(firstRemaining);
+  final streamed = await client.send(initial).timeout(firstRemaining);
 
   final status = streamed.statusCode;
 
-  // Apps Script commonly redirects POST requests.
   if (status == 301 || status == 302 || status == 303) {
     final location = streamed.headers['location'];
 
     await streamed.stream.drain<void>();
 
     if (location == null || location.isEmpty) {
-      throw Exception(
-        'Redirect without location (HTTP $status).',
-      );
+      throw Exception('Redirect without location (HTTP $status).');
     }
 
     final secondRemaining = remaining();
@@ -143,10 +128,7 @@ Future<http.Response> _sendAndFollowRedirects({
 
     final resolvedUrl = initial.url.resolve(location);
 
-    final followRequest = http.Request(
-      'GET',
-      resolvedUrl,
-    );
+    final followRequest = http.Request('GET', resolvedUrl);
 
     followRequest.headers['Accept'] = 'application/json';
 
@@ -154,15 +136,12 @@ Future<http.Response> _sendAndFollowRedirects({
       followRequest.headers['User-Agent'] = userAgent;
     }
 
-    final followStreamed = await client
-        .send(followRequest)
-        .timeout(secondRemaining);
+    final followStreamed =
+        await client.send(followRequest).timeout(secondRemaining);
 
     return collectResponse(followStreamed);
   }
 
-  // These redirects require preserving the original method and body.
-  // Apps Script does not normally use them for these endpoints.
   if (status == 307 || status == 308) {
     await streamed.stream.drain<void>();
 
@@ -177,7 +156,6 @@ Future<http.Response> _sendAndFollowRedirects({
 
 // ============================================================
 // DEVICE ID
-// Per-install streak identity
 // ============================================================
 
 Future<String> _getOrCreateDeviceId() async {
@@ -192,14 +170,10 @@ Future<String> _getOrCreateDeviceId() async {
 
     final rng = Random.secure();
 
-    final bytes = List<int>.generate(
-      12,
-      (_) => rng.nextInt(256),
-    );
+    final bytes = List<int>.generate(12, (_) => rng.nextInt(256));
 
-    final hex = bytes
-        .map((b) => b.toRadixString(16).padLeft(2, '0'))
-        .join();
+    final hex =
+        bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 
     final id = 'viewer-$hex@graceway.com';
 
@@ -207,8 +181,6 @@ Future<String> _getOrCreateDeviceId() async {
 
     return id;
   } catch (_) {
-    // Fallback: non-secure RNG is fine for a display-only ID.
-    // (Random.secure() throws on Flutter web; Random() does not.)
     final rng = Random();
 
     return 'viewer-${rng.nextInt(1 << 32)}@graceway.com';
@@ -247,7 +219,7 @@ class GracewayApp extends StatelessWidget {
 }
 
 // ============================================================
-// LOGO
+// LOGO (with safe fallback)
 // ============================================================
 
 class LogoImage extends StatelessWidget {
@@ -265,10 +237,41 @@ class LogoImage extends StatelessWidget {
     return Image.asset(
       'assets/$file',
       height: height,
+      fit: BoxFit.contain,
       errorBuilder: (_, __, ___) => Icon(
         Icons.church,
         size: height * 0.6,
         color: kGold,
+      ),
+    );
+  }
+}
+
+// ============================================================
+// PASTOR AVATAR (safe fallback instead of empty circle)
+// ============================================================
+
+class PastorAvatar extends StatelessWidget {
+  final double radius;
+
+  const PastorAvatar({super.key, this.radius = 40});
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipOval(
+      child: Container(
+        width: radius * 2,
+        height: radius * 2,
+        color: const Color(0x33C9A24B),
+        child: Image.asset(
+          'assets/pastor.png',
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => Icon(
+            Icons.person,
+            size: radius * 1.2,
+            color: kGold,
+          ),
+        ),
       ),
     );
   }
@@ -292,18 +295,13 @@ class _SplashScreenState extends State<SplashScreen> {
   void initState() {
     super.initState();
 
-    _timer = Timer(
-      const Duration(seconds: 2),
-      () {
-        if (!mounted) return;
+    _timer = Timer(const Duration(seconds: 2), () {
+      if (!mounted) return;
 
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute(
-            builder: (_) => const HomeShell(),
-          ),
-        );
-      },
-    );
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => const HomeShell()),
+      );
+    });
   }
 
   @override
@@ -316,9 +314,7 @@ class _SplashScreenState extends State<SplashScreen> {
   Widget build(BuildContext context) {
     return const Scaffold(
       backgroundColor: Colors.white,
-      body: Center(
-        child: LogoImage(height: 220),
-      ),
+      body: Center(child: LogoImage(height: 220)),
     );
   }
 }
@@ -369,24 +365,12 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _navigate(Widget page) {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => page,
-      ),
-    );
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
   }
 
-  void _openGivePage() {
-    _navigate(const GivePage());
-  }
-
-  void _openFindHelp() {
-    _navigate(const FindHelpPage());
-  }
-
-  void _openRadioRooms() {
-    _navigate(const RadioRoomsPage());
-  }
+  void _openGivePage() => _navigate(const GivePage());
+  void _openFindHelp() => _navigate(const FindHelpPage());
+  void _openRadioRooms() => _navigate(const RadioRoomsPage());
 
   @override
   Widget build(BuildContext context) {
@@ -396,10 +380,7 @@ class _HomeShellState extends State<HomeShell> {
         actions: [
           if (_index != 0)
             IconButton(
-              icon: const Icon(
-                Icons.mic_none_rounded,
-                size: 22,
-              ),
+              icon: const Icon(Icons.mic_none_rounded, size: 22),
               tooltip: 'Graceway Radio — Open Line',
               onPressed: _openRadioRooms,
               visualDensity: VisualDensity.compact,
@@ -421,41 +402,23 @@ class _HomeShellState extends State<HomeShell> {
           Expanded(
             child: IndexedStack(
               index: _index,
-              children: List.generate(
-                3,
-                (index) {
-                  if (index == _index) {
-                    return _pageFor(index);
-                  }
-
-                  return _pages[index] ?? const SizedBox.shrink();
-                },
-              ),
+              children: List.generate(3, (index) {
+                if (index == _index) {
+                  return _pageFor(index);
+                }
+                return _pages[index] ?? const SizedBox.shrink();
+              }),
             ),
           ),
           const MiniPlayer(),
         ],
       ),
-      floatingActionButton: _index == 0
-          ? FloatingActionButton.small(
-              onPressed: _openRadioRooms,
-              backgroundColor: kBlue,
-              foregroundColor: kGold,
-              elevation: 4,
-              tooltip: 'Graceway Radio — Open Line',
-              child: const Icon(
-                Icons.mic_none_rounded,
-                size: 23,
-              ),
-            )
-          : null,
+      // Removed the overlapping FAB on Home so it does not cover buttons.
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         indicatorColor: kGold.withValues(alpha: 0.35),
         onDestinationSelected: (index) {
-          setState(() {
-            _index = index;
-          });
+          setState(() => _index = index);
         },
         destinations: const [
           NavigationDestination(
@@ -523,10 +486,7 @@ class _HomePageState extends State<HomePage> {
     final client = http.Client();
 
     try {
-      final request = http.Request(
-        'POST',
-        Uri.parse(kScriptUrl),
-      );
+      final request = http.Request('POST', Uri.parse(kScriptUrl));
 
       request.headers['Accept'] = 'application/json';
       request.headers['User-Agent'] = _userAgent;
@@ -541,9 +501,7 @@ class _HomePageState extends State<HomePage> {
       );
 
       if (response.statusCode != 200) {
-        throw Exception(
-          'Server HTTP ${response.statusCode}',
-        );
+        throw Exception('Server HTTP ${response.statusCode}');
       }
 
       final decoded = jsonDecode(response.body);
@@ -589,11 +547,11 @@ class _HomePageState extends State<HomePage> {
 
           if (!mounted) return;
 
-          if (data['status'] == 'success') {
-            final parsed = int.tryParse(
-                  data['streak']?.toString() ?? '0',
-                ) ??
-                0;
+          final streakValue = data['streak'];
+
+          if (data['status'] == 'success' || streakValue != null) {
+            final parsed =
+                int.tryParse(streakValue?.toString() ?? '0') ?? 0;
 
             setState(() {
               _currentStreak = parsed;
@@ -602,9 +560,7 @@ class _HomePageState extends State<HomePage> {
             return;
           }
         } catch (e) {
-          debugPrint(
-            'Streak attempt $attempt error: $e',
-          );
+          debugPrint('Streak attempt $attempt error: $e');
         }
 
         if (attempt < 2) {
@@ -617,8 +573,6 @@ class _HomePageState extends State<HomePage> {
         }
       }
 
-      // Only fall back to 0 if we have never loaded a value.
-      // A refresh failure must not erase a valid streak.
       if (mounted && _currentStreak == null) {
         setState(() {
           _currentStreak = 0;
@@ -627,6 +581,78 @@ class _HomePageState extends State<HomePage> {
     } finally {
       _checkingStreak = false;
     }
+  }
+
+  // ============================================================
+  // DEVOTIONAL RESPONSE PARSER (flexible)
+  // ============================================================
+
+  Map<String, dynamic>? _tryParseDevotional(String rawBody) {
+    final body = rawBody.trim();
+
+    if (!body.startsWith('{')) {
+      return null;
+    }
+
+    final decoded = jsonDecode(body);
+
+    if (decoded is! Map<String, dynamic>) {
+      return null;
+    }
+
+    final hasContent =
+        decoded['message'] != null ||
+        decoded['verse'] != null ||
+        decoded['title'] != null;
+
+    if (decoded['status'] == 'success' || hasContent) {
+      return decoded;
+    }
+
+    return null;
+  }
+
+  Future<http.Response?> _requestDevotional({
+    required http.Client client,
+    required DateTime deadline,
+    required bool usePost,
+  }) async {
+    final uri = usePost
+        ? Uri.parse(kScriptUrl)
+        : Uri.parse(kScriptUrl).replace(
+            queryParameters: {'action': 'get_devotional'},
+          );
+
+    final request = usePost
+        ? http.Request('POST', uri)
+        : http.Request('GET', uri);
+
+    request.headers['Accept'] = 'application/json';
+    request.headers['User-Agent'] = _userAgent;
+
+    if (usePost) {
+      request.bodyFields = {
+        'type': 'get_devotional',
+        'action': 'get_devotional',
+      };
+    }
+
+    final remaining = deadline.difference(DateTime.now());
+    final perAttempt = remaining < _devotionalPerAttempt
+        ? remaining
+        : _devotionalPerAttempt;
+
+    if (perAttempt <= Duration.zero) {
+      return null;
+    }
+
+    return _sendAndFollowRedirects(
+      client: client,
+      initial: request,
+      timeout: perAttempt,
+      userAgent: _userAgent,
+      deadline: deadline,
+    );
   }
 
   // ============================================================
@@ -652,92 +678,72 @@ class _HomePageState extends State<HomePage> {
 
     Map<String, dynamic>? loaded;
 
-    final deadline = DateTime.now().add(
-      _devotionalTotalBudget,
-    );
-
+    final deadline = DateTime.now().add(_devotionalTotalBudget);
     final client = http.Client();
 
     try {
-      for (
-        var attempt = 1;
-        attempt <= 3 && loaded == null;
-        attempt++
-      ) {
-        final remaining = deadline.difference(
-          DateTime.now(),
-        );
+      // Try POST first (Apps Script doPost), then GET (?action=get_devotional).
+      final strategies = <bool>[true, false];
 
-        if (remaining <= Duration.zero) {
+      for (var attempt = 1;
+          attempt <= 3 && loaded == null;
+          attempt++) {
+        if (deadline.difference(DateTime.now()) <= Duration.zero) {
+          debugPrint('Devotional deadline exceeded.');
           break;
         }
 
-        final perAttempt = remaining < _devotionalPerAttempt
-            ? remaining
-            : _devotionalPerAttempt;
+        final usePost = strategies[(attempt - 1) % strategies.length];
 
         try {
-          final uri = Uri.parse(kScriptUrl).replace(
-            queryParameters: {
-              'action': 'get_devotional',
-            },
+          debugPrint(
+            'Devotional attempt $attempt (${usePost ? 'POST' : 'GET'})',
           );
 
-          final request = http.Request(
-            'GET',
-            uri,
-          );
-
-          request.headers['Accept'] = 'application/json';
-          request.headers['User-Agent'] = _userAgent;
-
-          final response = await _sendAndFollowRedirects(
+          final response = await _requestDevotional(
             client: client,
-            initial: request,
-            timeout: perAttempt,
-            userAgent: _userAgent,
             deadline: deadline,
+            usePost: usePost,
           );
 
-          if (response.statusCode == 200) {
-            final body = response.body.trim();
+          if (response == null) {
+            debugPrint('Devotional: no response (deadline).');
+          } else if (response.statusCode == 200) {
+            final parsed = _tryParseDevotional(response.body);
 
-            if (body.startsWith('{')) {
-              final decoded = jsonDecode(body);
-
-              if (decoded is Map<String, dynamic> &&
-                  decoded['status'] == 'success') {
-                loaded = decoded;
-                break;
-              }
+            if (parsed != null) {
+              loaded = parsed;
+              break;
             }
 
+            final snippet = response.body.trim();
             debugPrint(
-              'Devotional non-JSON (${response.statusCode}): '
-              '${body.length > 120 ? body.substring(0, 120) : body}',
+              'Devotional invalid JSON (${response.statusCode}): '
+              '${snippet.length > 160 ? snippet.substring(0, 160) : snippet}',
             );
           } else {
             debugPrint(
-              'Devotional HTTP ${response.statusCode}',
+              'Devotional HTTP ${response.statusCode}: '
+              '${response.body.length > 120 ? response.body.substring(0, 120) : response.body}',
             );
           }
         } catch (e) {
-          debugPrint(
-            'Devotional attempt $attempt error: $e',
-          );
+          debugPrint('Devotional attempt $attempt error: $e');
         }
 
         if (attempt < 3) {
-          await Future<void>.delayed(
-            Duration(seconds: attempt),
-          );
+          await Future<void>.delayed(Duration(seconds: attempt));
         }
       }
     } finally {
       client.close();
     }
 
-    // Successful response: save it locally.
+    if (!mounted) {
+      _fetching = false;
+      return;
+    }
+
     if (loaded != null) {
       await _cacheDevotional(loaded);
 
@@ -750,7 +756,6 @@ class _HomePageState extends State<HomePage> {
       return;
     }
 
-    // Try the offline cache.
     final cached = await _readCachedDevotional();
 
     _fetching = false;
@@ -762,13 +767,10 @@ class _HomePageState extends State<HomePage> {
       return;
     }
 
-    // Final fallback: Daily Grace should never be blank.
     _applyDevotional(_fallbackDevotional());
   }
 
-  Future<void> _cacheDevotional(
-    Map<String, dynamic> data,
-  ) async {
+  Future<void> _cacheDevotional(Map<String, dynamic> data) async {
     try {
       final prefs = await SharedPreferences.getInstance();
 
@@ -776,18 +778,14 @@ class _HomePageState extends State<HomePage> {
         _devotionalCacheKey,
         jsonEncode(data),
       );
-    } catch (_) {
-      // Cache failure must not stop the devotional from displaying.
-    }
+    } catch (_) {}
   }
 
   Future<Map<String, dynamic>?> _readCachedDevotional() async {
     try {
       final prefs = await SharedPreferences.getInstance();
 
-      final cached = prefs.getString(
-        _devotionalCacheKey,
-      );
+      final cached = prefs.getString(_devotionalCacheKey);
 
       if (cached == null || cached.isEmpty) {
         return null;
@@ -796,12 +794,10 @@ class _HomePageState extends State<HomePage> {
       final decoded = jsonDecode(cached);
 
       if (decoded is Map<String, dynamic> &&
-          decoded['status'] == 'success') {
+          (decoded['status'] == 'success' || decoded['message'] != null)) {
         return decoded;
       }
-    } catch (_) {
-      // Invalid or unavailable cache.
-    }
+    } catch (_) {}
 
     return null;
   }
@@ -845,9 +841,7 @@ class _HomePageState extends State<HomePage> {
   Future<void> _generateShort() async {
     if (_generatingVideo) return;
 
-    setState(() {
-      _generatingVideo = true;
-    });
+    setState(() => _generatingVideo = true);
 
     final videoText = '$_verse\n\n$_message\n\nPrayer: $_prayer';
 
@@ -864,10 +858,7 @@ class _HomePageState extends State<HomePage> {
       if (!mounted) return;
 
       if (data['status'] == 'success') {
-        say(
-          context,
-          'Video queued! The bot will process it shortly.',
-        );
+        say(context, 'Video queued! The bot will process it shortly.');
       } else {
         say(
           context,
@@ -878,16 +869,11 @@ class _HomePageState extends State<HomePage> {
       debugPrint('Video generation error: $e');
 
       if (mounted) {
-        say(
-          context,
-          'Could not reach the server. Please try again.',
-        );
+        say(context, 'Could not reach the server. Please try again.');
       }
     } finally {
       if (mounted) {
-        setState(() {
-          _generatingVideo = false;
-        });
+        setState(() => _generatingVideo = false);
       }
     }
   }
@@ -896,14 +882,9 @@ class _HomePageState extends State<HomePage> {
   // SHARE HELPERS
   // ============================================================
 
-  Future<void> _copyAndConfirm(
-    String text,
-    String confirmMsg,
-  ) async {
+  Future<void> _copyAndConfirm(String text, String confirmMsg) async {
     try {
-      await Clipboard.setData(
-        ClipboardData(text: text),
-      );
+      await Clipboard.setData(ClipboardData(text: text));
 
       if (!mounted) return;
 
@@ -911,10 +892,7 @@ class _HomePageState extends State<HomePage> {
     } catch (_) {
       if (!mounted) return;
 
-      say(
-        context,
-        'Could not copy — please copy manually.',
-      );
+      say(context, 'Could not copy — please copy manually.');
     }
   }
 
@@ -930,15 +908,10 @@ class _HomePageState extends State<HomePage> {
     );
 
     try {
-      if (await launchUrl(
-        uri,
-        mode: LaunchMode.externalApplication,
-      )) {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) {
         return;
       }
-    } catch (_) {
-      // Fall back to clipboard.
-    }
+    } catch (_) {}
 
     await _copyAndConfirm(
       textToShare,
@@ -958,20 +931,12 @@ class _HomePageState extends State<HomePage> {
     );
 
     try {
-      if (await launchUrl(
-        uri,
-        mode: LaunchMode.externalApplication,
-      )) {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) {
         return;
       }
-    } catch (_) {
-      // Fall back to clipboard.
-    }
+    } catch (_) {}
 
-    await _copyAndConfirm(
-      _installUrl,
-      'App link copied.',
-    );
+    await _copyAndConfirm(_installUrl, 'App link copied.');
   }
 
   // ============================================================
@@ -981,36 +946,28 @@ class _HomePageState extends State<HomePage> {
   void _openReadingPlan() {
     Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (_) => const ReadingPlanPage(),
-      ),
+      MaterialPageRoute(builder: (_) => const ReadingPlanPage()),
     );
   }
 
   void _openFindHelp() {
     Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (_) => const FindHelpPage(),
-      ),
+      MaterialPageRoute(builder: (_) => const FindHelpPage()),
     );
   }
 
   void _openRadioRooms() {
     Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (_) => const RadioRoomsPage(),
-      ),
+      MaterialPageRoute(builder: (_) => const RadioRoomsPage()),
     );
   }
 
   void _openMediaLibrary() {
     Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (_) => const MediaLibraryPage(),
-      ),
+      MaterialPageRoute(builder: (_) => const MediaLibraryPage()),
     );
   }
 
@@ -1031,26 +988,11 @@ class _HomePageState extends State<HomePage> {
   String _streakSubtitle() {
     final streak = _currentStreak;
 
-    if (streak == null) {
-      return 'Checking your progress…';
-    }
-
-    if (streak == 0) {
-      return 'Open Daily Grace each day to build your streak.';
-    }
-
-    if (streak < 7) {
-      return 'Keep going to reach your 7-day milestone.';
-    }
-
-    if (streak < 30) {
-      return 'Amazing! You are building a strong habit.';
-    }
-
-    if (streak < 90) {
-      return 'One month in — the habit is taking root.';
-    }
-
+    if (streak == null) return 'Checking your progress…';
+    if (streak == 0) return 'Open Daily Grace each day to build your streak.';
+    if (streak < 7) return 'Keep going to reach your 7-day milestone.';
+    if (streak < 30) return 'Amazing! You are building a strong habit.';
+    if (streak < 90) return 'One month in — the habit is taking root.';
     return '$streak days of daily grace. That is faithfulness.';
   }
 
@@ -1071,10 +1013,9 @@ class _HomePageState extends State<HomePage> {
         color: kBlue,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 120),
           children: [
             // ---------------- READING STREAK ----------------
-
             Container(
               padding: const EdgeInsets.all(16),
               margin: const EdgeInsets.only(bottom: 20),
@@ -1137,22 +1078,12 @@ class _HomePageState extends State<HomePage> {
             ),
 
             // ---------------- MINISTRY LOGO ----------------
-
-            const Center(
-              child: LogoImage(height: 80),
-            ),
+            const Center(child: LogoImage(height: 80)),
 
             const SizedBox(height: 16),
 
             // ---------------- PASTOR ----------------
-
-            const Center(
-              child: CircleAvatar(
-                radius: 40,
-                backgroundColor: Color(0x33C9A24B),
-                backgroundImage: AssetImage('assets/pastor.png'),
-              ),
-            ),
+            const Center(child: PastorAvatar(radius: 40)),
 
             const SizedBox(height: 12),
 
@@ -1182,15 +1113,12 @@ class _HomePageState extends State<HomePage> {
             const SizedBox(height: 24),
 
             // ---------------- MEDIA LIBRARY CARD ----------------
-
             Card(
               elevation: 3,
               margin: const EdgeInsets.only(bottom: 20),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(18),
-                side: BorderSide(
-                  color: kGold.withValues(alpha: 0.55),
-                ),
+                side: BorderSide(color: kGold.withValues(alpha: 0.55)),
               ),
               child: InkWell(
                 borderRadius: BorderRadius.circular(18),
@@ -1250,13 +1178,9 @@ class _HomePageState extends State<HomePage> {
                           style: FilledButton.styleFrom(
                             backgroundColor: kBlue,
                             foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(
-                              vertical: 13,
-                            ),
+                            padding: const EdgeInsets.symmetric(vertical: 13),
                           ),
-                          icon: const Icon(
-                            Icons.play_circle_outline,
-                          ),
+                          icon: const Icon(Icons.play_circle_outline),
                           label: const Text('Open Media Library'),
                         ),
                       ),
@@ -1267,15 +1191,12 @@ class _HomePageState extends State<HomePage> {
             ),
 
             // ---------------- GRACEWAY RADIO CARD ----------------
-
             Card(
               elevation: 3,
               margin: const EdgeInsets.only(bottom: 20),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(18),
-                side: BorderSide(
-                  color: kGold.withValues(alpha: 0.55),
-                ),
+                side: BorderSide(color: kGold.withValues(alpha: 0.55)),
               ),
               child: InkWell(
                 borderRadius: BorderRadius.circular(18),
@@ -1345,9 +1266,7 @@ class _HomePageState extends State<HomePage> {
                           style: FilledButton.styleFrom(
                             backgroundColor: kBlue,
                             foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(
-                              vertical: 13,
-                            ),
+                            padding: const EdgeInsets.symmetric(vertical: 13),
                           ),
                           icon: const Icon(Icons.radio_rounded),
                           label: const Text('Open Graceway Radio'),
@@ -1360,7 +1279,6 @@ class _HomePageState extends State<HomePage> {
             ),
 
             // ---------------- FIND HELP CARD ----------------
-
             Card(
               elevation: 2,
               margin: const EdgeInsets.only(bottom: 20),
@@ -1389,16 +1307,12 @@ class _HomePageState extends State<HomePage> {
                   'phone repairers, carpenters, painters and cleaners '
                   'in Ikorodu, Apapa, Ikoyi, Lekki and Ajah.',
                 ),
-                trailing: const Icon(
-                  Icons.arrow_forward_ios,
-                  size: 16,
-                ),
+                trailing: const Icon(Icons.arrow_forward_ios, size: 16),
                 onTap: _openFindHelp,
               ),
             ),
 
             // ---------------- DAILY DEVOTIONAL CARD ----------------
-
             SectionCard(
               title: _title,
               child: Column(
@@ -1420,9 +1334,7 @@ class _HomePageState extends State<HomePage> {
                     const Center(
                       child: Padding(
                         padding: EdgeInsets.all(16),
-                        child: CircularProgressIndicator(
-                          color: kGold,
-                        ),
+                        child: CircularProgressIndicator(color: kGold),
                       ),
                     )
                   else if (_message.isEmpty)
@@ -1440,18 +1352,14 @@ class _HomePageState extends State<HomePage> {
                         padding: const EdgeInsets.only(bottom: 12),
                         child: LinearProgressIndicator(
                           color: kGold,
-                          backgroundColor:
-                              kGold.withValues(alpha: 0.15),
+                          backgroundColor: kGold.withValues(alpha: 0.15),
                           minHeight: 2,
                         ),
                       ),
 
                     Text(
                       _message,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        height: 1.5,
-                      ),
+                      style: const TextStyle(fontSize: 15, height: 1.5),
                     ),
 
                     if (_prayer.isNotEmpty) ...[
@@ -1481,9 +1389,8 @@ class _HomePageState extends State<HomePage> {
                       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
                         TextButton.icon(
-                          onPressed: _generatingVideo
-                              ? null
-                              : _generateShort,
+                          onPressed:
+                              _generatingVideo ? null : _generateShort,
                           icon: _generatingVideo
                               ? const SizedBox(
                                   width: 16,
@@ -1498,16 +1405,13 @@ class _HomePageState extends State<HomePage> {
                                   color: kBlue,
                                 ),
                           label: Text(
-                            _generatingVideo
-                                ? 'Queueing...'
-                                : 'Create Short',
+                            _generatingVideo ? 'Queueing...' : 'Create Short',
                             style: const TextStyle(
                               color: kBlue,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
                         ),
-
                         TextButton.icon(
                           onPressed: _shareDevotional,
                           icon: const Icon(
@@ -1532,7 +1436,6 @@ class _HomePageState extends State<HomePage> {
             const SizedBox(height: 16),
 
             // ---------------- SEND TO A FRIEND ----------------
-
             Card(
               elevation: 2,
               margin: const EdgeInsets.only(bottom: 20),
@@ -1556,18 +1459,11 @@ class _HomePageState extends State<HomePage> {
                     color: kBlue,
                   ),
                 ),
-                subtitle: const Text(
-                  'Share the Graceway app on WhatsApp',
-                ),
-                trailing: const Icon(
-                  Icons.arrow_forward_ios,
-                  size: 16,
-                ),
+                subtitle: const Text('Share the Graceway app on WhatsApp'),
+                trailing: const Icon(Icons.arrow_forward_ios, size: 16),
                 onTap: _shareApp,
               ),
             ),
-
-            const SizedBox(height: 100),
           ],
         ),
       ),
@@ -1588,9 +1484,7 @@ class GivePage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: kBg,
-      appBar: AppBar(
-        title: const Text('Give with a Cheerful Heart'),
-      ),
+      appBar: AppBar(title: const Text('Give with a Cheerful Heart')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -1613,18 +1507,14 @@ class GivePage extends StatelessWidget {
                 const SizedBox(height: 8),
                 const Text(
                   'Account Number: 6011920596',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                  ),
+                  style: TextStyle(fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 10),
                 OutlinedButton.icon(
                   onPressed: () async {
                     try {
                       await Clipboard.setData(
-                        const ClipboardData(
-                          text: accNumber,
-                        ),
+                        const ClipboardData(text: accNumber),
                       );
 
                       if (!context.mounted) return;
@@ -1646,10 +1536,7 @@ class GivePage extends StatelessWidget {
                       );
                     }
                   },
-                  icon: const Icon(
-                    Icons.copy,
-                    size: 18,
-                  ),
+                  icon: const Icon(Icons.copy, size: 18),
                   label: const Text('Copy account number'),
                 ),
               ],
