@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,11 +12,15 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:uuid/uuid.dart';
 
 // ============================================================
-// GRACEWAY RADIO — LIVE "OPEN LINE" AUDIO ROOMS
+// GRACEWAY RADIO — OPEN LINE AUDIO ROOM
+// Works with the flat Cloudflare Worker:
+//   POST /token   { roomName, participantName, role, broadcasterPin }
 // ============================================================
 
 const String _workerUrl =
     'https://graceway-live.gracewayandhealingministries.workers.dev';
+
+const String _fixedRoom = 'graceway-live';
 
 const Color _blue = Color(0xFF14307A);
 const Color _gold = Color(0xFFC9A24B);
@@ -38,9 +43,9 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   EventsListener<RoomEvent>? _roomListener;
   Timer? _pollTimer;
 
-  String _identity = '';
+  String _userId = '';
+  String _liveIdentity = '';
   String _roomName = '';
-  String _hostControlToken = '';
 
   bool _busy = false;
   bool _connected = false;
@@ -51,18 +56,24 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   bool _speaking = false;
 
   final Set<String> _raisedHands = {};
+  final Set<String> _hostIdentities = {};
 
   List<Map<String, dynamic>> get _participants {
     final room = _room;
     if (room == null) return [];
+
     final result = <Map<String, dynamic>>[];
     for (final p in room.remoteParticipants.values) {
+      final identity = p.identity;
+      final isHost = _hostIdentities.contains(identity) ||
+          (_isHost && identity == _liveIdentity);
+
       result.add({
-        'identity': p.identity,
-        'displayName': p.name.isNotEmpty ? p.name : p.identity,
-        'role': _roleFromMetadata(p.metadata),
-        'handRaised': _raisedHands.contains(p.identity),
-        'isSpeaking': p.isMicrophoneEnabled(),
+        'identity': identity,
+        'displayName': p.name.isNotEmpty ? p.name : identity,
+        'role': isHost ? 'host' : 'listener',
+        'handRaised': _raisedHands.contains(identity),
+        'isSpeaking': p.isMicrophoneEnabled() == true,
       });
     }
     return result;
@@ -71,6 +82,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   @override
   void initState() {
     super.initState();
+    _roomCodeController.text = _fixedRoom;
     _loadIdentity();
   }
 
@@ -82,7 +94,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
       await prefs.setString('graceway_radio_identity', id);
     }
     if (!mounted) return;
-    setState(() => _identity = id);
+    setState(() => _userId = id);
   }
 
   @override
@@ -107,18 +119,20 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     String endpoint,
     Map<String, dynamic> data,
   ) async {
+    final url = '${_workerUrl.replaceAll(RegExp(r'/+$'), '')}/$endpoint';
+
     http.Response response;
     try {
       response = await http
           .post(
-            Uri.parse('$_workerUrl/$endpoint'),
+            Uri.parse(url),
             headers: const {
               'Content-Type': 'application/json',
-              'X-Graceway-Test-Secret': 'AmazingJesusgoodeveryday1',
+              'Accept': 'application/json',
             },
             body: jsonEncode(data),
           )
-          .timeout(const Duration(seconds: 25));
+          .timeout(const Duration(seconds: 20));
     } catch (e) {
       throw _RadioApiException(0, _friendlyNetworkError(e));
     }
@@ -147,12 +161,22 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
         s.contains('Failed host lookup') ||
         s.contains('errno = 7') ||
         s.contains('No address associated')) {
-      return 'Cannot reach Graceway server. Check your internet or disable VPN / Private DNS.';
+      return 'Cannot reach Graceway server. Check internet, VPN, or Private DNS.';
     }
     if (s.contains('TimeoutException')) {
       return 'Connection timed out. Please check your network and try again.';
     }
     return s.replaceFirst('Exception: ', '');
+  }
+
+  String _normalizeWsUrl(String raw) {
+    var url = raw.trim();
+    if (url.startsWith('https://')) {
+      url = 'wss://${url.substring('https://'.length)}';
+    } else if (url.startsWith('http://')) {
+      url = 'ws://${url.substring('http://'.length)}';
+    }
+    return url;
   }
 
   // ----------------------------------------------------------
@@ -163,8 +187,13 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     if (_busy) return;
     final name = _nameController.text.trim();
     final pin = _pinController.text.trim();
+
     if (name.isEmpty) {
       _showError('Enter your display name.');
+      return;
+    }
+    if (name.length > 80) {
+      _showError('Display name is too long.');
       return;
     }
     if (pin.isEmpty) {
@@ -172,26 +201,29 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
       return;
     }
 
-    setState(() {
-      _busy = true;
-    });
+    setState(() => _busy = true);
 
     try {
-      final roomCode =
-          'prayer-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
-      final result = await _post('prayer_token', {
-        'userId': _identity,
-        'roomName': roomCode,
+      final result = await _post('token', {
+        'roomName': _fixedRoom,
+        'participantName': name,
         'role': 'broadcaster',
         'broadcasterPin': pin,
       });
 
+      final serverUrl = result['serverUrl']?.toString() ?? '';
+      final token = result['token']?.toString() ?? '';
+      final liveIdentity = result['identity']?.toString() ?? name;
+
+      if (serverUrl.isEmpty || token.isEmpty) {
+        throw Exception('Server did not return a LiveKit token.');
+      }
+
       await _connectToRoom(
-        serverUrl: result['serverUrl'].toString(),
-        token: result['token'].toString(),
-        roomName: roomCode,
+        serverUrl: serverUrl,
+        token: token,
+        liveIdentity: liveIdentity,
         isHost: true,
-        hostControlToken: result['hostControlToken']?.toString() ?? '',
       );
 
       _pinController.clear();
@@ -210,32 +242,42 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     if (_busy) return;
     final name = _nameController.text.trim();
     final code = _roomCodeController.text.trim();
+
     if (name.isEmpty) {
       _showError('Enter your display name.');
       return;
     }
-    if (!RegExp(r'^prayer-[a-zA-Z0-9_-]{1,58}$').hasMatch(code)) {
-      _showError('Enter a valid room code (starts with prayer-).');
+    if (name.length > 80) {
+      _showError('Display name is too long.');
+      return;
+    }
+    if (code != _fixedRoom) {
+      _showError('Use room code: $_fixedRoom');
       return;
     }
 
-    setState(() {
-      _busy = true;
-    });
+    setState(() => _busy = true);
 
     try {
-      final result = await _post('prayer_token', {
-        'userId': _identity,
-        'roomName': code,
+      final result = await _post('token', {
+        'roomName': _fixedRoom,
+        'participantName': name,
         'role': 'viewer',
       });
 
+      final serverUrl = result['serverUrl']?.toString() ?? '';
+      final token = result['token']?.toString() ?? '';
+      final liveIdentity = result['identity']?.toString() ?? name;
+
+      if (serverUrl.isEmpty || token.isEmpty) {
+        throw Exception('Server did not return a LiveKit token.');
+      }
+
       await _connectToRoom(
-        serverUrl: result['serverUrl'].toString(),
-        token: result['token'].toString(),
-        roomName: code,
+        serverUrl: serverUrl,
+        token: token,
+        liveIdentity: liveIdentity,
         isHost: false,
-        hostControlToken: '',
       );
     } catch (e) {
       _showError(_cleanError(e));
@@ -251,19 +293,24 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   Future<void> _connectToRoom({
     required String serverUrl,
     required String token,
-    required String roomName,
+    required String liveIdentity,
     required bool isHost,
-    required String hostControlToken,
   }) async {
-    if (serverUrl.isEmpty || token.isEmpty) {
-      throw Exception('The meeting server address or access token is missing.');
+    final wsUrl = _normalizeWsUrl(serverUrl);
+
+    if (!wsUrl.startsWith('wss://') && !wsUrl.startsWith('ws://')) {
+      throw Exception('Invalid LIVEKIT_URL from server: $serverUrl');
     }
 
-    final micPermission = await Permission.microphone.request();
-    if (!micPermission.isGranted) {
-      throw Exception(
-        'Microphone permission is required to join an audio room.',
-      );
+    // Host needs mic permission now. Listeners only request mic
+    // when the host grants them speak permission.
+    if (isHost) {
+      final micPermission = await Permission.microphone.request();
+      if (!micPermission.isGranted) {
+        throw Exception(
+          'Microphone permission is required to host an audio room.',
+        );
+      }
     }
 
     final newRoom = Room(
@@ -274,7 +321,9 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     );
 
     try {
-      await newRoom.connect(serverUrl, token);
+      await newRoom.connect(wsUrl, token).timeout(
+            const Duration(seconds: 20),
+          );
 
       if (isHost) {
         await newRoom.localParticipant?.setMicrophoneEnabled(true);
@@ -286,9 +335,13 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
       newRoom.addListener(_onRoomChanged);
 
       final listener = newRoom.createListener();
+      final bool isHostLocal = isHost;
+      final String liveIdentityLocal = liveIdentity;
+
       listener.on<ParticipantPermissionsUpdatedEvent>((event) {
-        if (_isHost) return;
-        if (event.participant.identity != _identity) return;
+        if (isHostLocal) return;
+        if (event.participant.identity != liveIdentityLocal) return;
+
         final perms = event.participant.permissions;
         final bool canPublish = perms.canPublish == true;
         final bool isPublished =
@@ -304,21 +357,42 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
       listener.on<DataReceivedEvent>((event) {
         try {
           final decoded = jsonDecode(utf8.decode(event.data));
-          if (decoded is Map) {
-            final type = decoded['type']?.toString();
-            final id = decoded['identity']?.toString();
-            if (id != null) {
-              if (type == 'hand_raised') {
-                _raisedHands.add(id);
-                if (mounted) setState(() {});
-              } else if (type == 'hand_lowered') {
-                _raisedHands.remove(id);
-                if (mounted) setState(() {});
-              }
-            }
+          if (decoded is! Map) return;
+
+          final type = decoded['type']?.toString() ?? '';
+          final sender = event.sender?.identity ?? '';
+          final id = decoded['identity']?.toString() ?? sender;
+
+          if (type == 'hand_raised' && id.isNotEmpty) {
+            _raisedHands.add(id);
+            if (mounted) setState(() {});
+          } else if (type == 'hand_lowered' && id.isNotEmpty) {
+            _raisedHands.remove(id);
+            if (mounted) setState(() {});
+          } else if (type == 'host_hello' && id.isNotEmpty) {
+            _hostIdentities.add(id);
+            if (mounted) setState(() {});
+          } else if (type == 'speak_grant' && id == liveIdentityLocal) {
+            _enableMicAfterGrant();
+          } else if (type == 'speak_revoke' && id == liveIdentityLocal) {
+            _disableMicAfterRevoke();
+          } else if (type == 'remove_listener' && id == liveIdentityLocal) {
+            unawaited(_disconnect());
+            _showMessage('You were removed by the host.');
+          } else if (type == 'room_ended') {
+            unawaited(_disconnect());
+            _showMessage('The host ended the room.');
           }
         } catch (_) {}
       });
+
+      listener.on<ParticipantDisconnectedEvent>((event) {
+        final id = event.participant.identity;
+        _raisedHands.remove(id);
+        _hostIdentities.remove(id);
+        if (mounted) setState(() {});
+      });
+
       _roomListener = listener;
 
       if (!mounted) {
@@ -328,9 +402,9 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
 
       setState(() {
         _room = newRoom;
-        _roomName = roomName;
+        _roomName = _fixedRoom;
+        _liveIdentity = liveIdentity;
         _isHost = isHost;
-        _hostControlToken = hostControlToken;
         _connected = true;
         _micEnabled = isHost;
         _speakerEnabled = true;
@@ -338,10 +412,19 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
         _speaking = isHost;
       });
 
+      if (isHost) {
+        _hostIdentities.add(liveIdentity);
+        await _publishData({
+          'type': 'host_hello',
+          'identity': _liveIdentity,
+        });
+        if (mounted) setState(() {});
+      }
+
       _startPolling();
-    } catch (_) {
+    } catch (e) {
       await newRoom.disconnect();
-      rethrow;
+      throw Exception(_friendlyNetworkError(e));
     }
   }
 
@@ -351,6 +434,12 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
 
   Future<void> _enableMicAfterGrant() async {
     try {
+      final micPermission = await Permission.microphone.request();
+      if (!micPermission.isGranted) {
+        _showError('Allow microphone permission to speak.');
+        return;
+      }
+
       await _room?.localParticipant?.setMicrophoneEnabled(true);
       if (mounted) {
         setState(() {
@@ -382,18 +471,9 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
 
   void _startPolling() {
     _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+    _pollTimer = Timer.periodic(const Duration(seconds: 3), (_) {
       if (mounted && _connected) setState(() {});
     });
-  }
-
-  String _roleFromMetadata(String? metadata) {
-    if (metadata == null || metadata.isEmpty) return 'listener';
-    try {
-      final m = jsonDecode(metadata);
-      if (m is Map && m['role'] == 'broadcaster') return 'host';
-    } catch (_) {}
-    return 'listener';
   }
 
   // ----------------------------------------------------------
@@ -402,86 +482,90 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
 
   Future<void> _toggleHand() async {
     if (_isHost) return;
-    setState(() {
-      _handRaised = !_handRaised;
-    });
-    if (_handRaised) {
-      _publishData({'type': 'hand_raised', 'identity': _identity});
+    if (_speaking) {
+      _showMessage('You are already allowed to speak.');
+      return;
+    }
+
+    final next = !_handRaised;
+    setState(() => _handRaised = next);
+
+    if (next) {
+      await _publishData({
+        'type': 'hand_raised',
+        'identity': _liveIdentity,
+      });
       _showMessage('Hand raised. The host will see it.');
     } else {
-      _publishData({'type': 'hand_lowered', 'identity': _identity});
+      await _publishData({
+        'type': 'hand_lowered',
+        'identity': _liveIdentity,
+      });
     }
   }
 
   Future<void> _publishData(Map<String, dynamic> payload) async {
     try {
-      await _room?.localParticipant?.publishData(
-        utf8.encode(jsonEncode(payload)),
-        reliable: true,
-      );
+      final bytes = Uint8List.fromList(utf8.encode(jsonEncode(payload)));
+      await _room?.localParticipant?.publishData(bytes, reliable: true);
     } catch (_) {}
   }
 
   // ----------------------------------------------------------
-  // HOST CONTROLS
+  // HOST CONTROLS (via LiveKit data messages)
   // ----------------------------------------------------------
 
-  Future<bool> _hostAction(String endpoint, String targetIdentity) async {
-    if (!_isHost || _hostControlToken.isEmpty) return false;
-    try {
-      await _post(endpoint, {
-        'roomName': _roomName,
-        'hostControlToken': _hostControlToken,
-        'targetIdentity': targetIdentity,
-      });
-      return true;
-    } catch (e) {
-      _showError(_cleanError(e));
-      return false;
-    }
-  }
-
   Future<void> _grantSpeak(String identity) async {
-    final ok = await _hostAction('prayer_grant_speak', identity);
-    if (ok) {
-      setState(() => _raisedHands.remove(identity));
-      _showMessage('Invited to speak.');
-    }
+    if (!_isHost) return;
+    await _publishData({
+      'type': 'speak_grant',
+      'identity': identity,
+      'from': _liveIdentity,
+    });
+    setState(() => _raisedHands.remove(identity));
+    _showMessage('Invited to speak.');
   }
 
   Future<void> _revokeSpeak(String identity) async {
-    final ok = await _hostAction('prayer_revoke_speak', identity);
-    if (ok) _showMessage('Muted.');
+    if (!_isHost) return;
+    await _publishData({
+      'type': 'speak_revoke',
+      'identity': identity,
+      'from': _liveIdentity,
+    });
+    _showMessage('Muted.');
   }
 
   Future<void> _removeListener(String identity) async {
+    if (!_isHost) return;
     final confirmed = await _confirm(
       'Remove listener?',
       'They will be disconnected from the room.',
     );
     if (!confirmed) return;
-    final ok = await _hostAction('prayer_remove', identity);
-    if (ok) _showMessage('Removed.');
+
+    await _publishData({
+      'type': 'remove_listener',
+      'identity': identity,
+      'from': _liveIdentity,
+    });
+    _showMessage('Removed.');
   }
 
   Future<void> _endRoom() async {
+    if (!_isHost) return;
     final confirmed = await _confirm(
       'End room?',
       'All listeners will be disconnected.',
     );
     if (!confirmed) return;
-    try {
-      if (_hostControlToken.isNotEmpty) {
-        await _post('prayer_end', {
-          'roomName': _roomName,
-          'hostControlToken': _hostControlToken,
-        });
-      }
-      await _disconnect();
-      _showMessage('Room ended.');
-    } catch (e) {
-      _showError(_cleanError(e));
-    }
+
+    await _publishData({
+      'type': 'room_ended',
+      'from': _liveIdentity,
+    });
+    await _disconnect();
+    _showMessage('Room ended.');
   }
 
   // ----------------------------------------------------------
@@ -494,6 +578,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
       _showMessage('Tap "Raise hand" to ask the host to speak.');
       return;
     }
+
     try {
       final next = !_micEnabled;
       await _room!.localParticipant?.setMicrophoneEnabled(next);
@@ -504,13 +589,11 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   }
 
   Future<void> _toggleSpeaker() async {
+    final next = !_speakerEnabled;
     try {
-      final next = !_speakerEnabled;
       await Hardware.instance.setSpeakerphoneOn(next);
-      if (mounted) setState(() => _speakerEnabled = next);
-    } catch (e) {
-      _showError('Speaker error: $e');
-    }
+    } catch (_) {}
+    if (mounted) setState(() => _speakerEnabled = next);
   }
 
   // ----------------------------------------------------------
@@ -541,6 +624,8 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     _roomListener?.dispose();
     _roomListener = null;
     _raisedHands.clear();
+    _hostIdentities.clear();
+
     if (!mounted) return;
     setState(() {
       _connected = false;
@@ -548,8 +633,8 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
       _micEnabled = false;
       _speaking = false;
       _handRaised = false;
-      _hostControlToken = '';
       _roomName = '';
+      _liveIdentity = '';
     });
   }
 
@@ -565,10 +650,11 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   Future<void> _shareRoom() async {
     if (_roomName.isEmpty) return;
     final message =
-        'Join me on Graceway Radio — code $_roomName\n\n'
+        'Join me on Graceway Radio — room: $_roomName\n\n'
         'Open the Graceway app → tap the microphone icon → Join as Listener.\n\n'
         'Install: https://owowa17.github.io/graceway-ministries-app/';
     final uri = Uri.parse('https://wa.me/?text=${Uri.encodeComponent(message)}');
+
     try {
       final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
       if (!ok && mounted) {
@@ -720,8 +806,13 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
           const SizedBox(height: 6),
           _input(
             _roomCodeController,
-            'prayer-xxxxxxxx',
+            _fixedRoom,
             Icons.headset_mic_outlined,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Server room code: $_fixedRoom',
+            style: const TextStyle(fontSize: 11, color: Colors.black54),
           ),
           const SizedBox(height: 10),
           SizedBox(
@@ -791,7 +882,9 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                          fontSize: 12, fontFamily: 'monospace'),
+                        fontSize: 12,
+                        fontFamily: 'monospace',
+                      ),
                     ),
                   ),
                 ],
@@ -820,8 +913,10 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
               ],
               if (others.isNotEmpty) ...[
                 Padding(
-                  padding:
-                      const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 6,
+                    horizontal: 4,
+                  ),
                   child: Text(
                     'In the room (${others.length + 1})',
                     style: const TextStyle(
@@ -849,7 +944,10 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     );
   }
 
-  Widget _participantTile(Map<String, dynamic> p, {required bool handRaised}) {
+  Widget _participantTile(
+    Map<String, dynamic> p, {
+    required bool handRaised,
+  }) {
     final identity = p['identity']?.toString() ?? '';
     final name = p['displayName']?.toString() ?? identity;
     final isSpeaking = p['isSpeaking'] == true;
