@@ -17,7 +17,7 @@ import 'helpers.dart';
 
 class GracewayLiveConfig {
   static const String workerUrl =
-      'https://graceway-live.gracewayandhealingministries.workers.dev';
+      'https://graceway-live-api.gracewayandhealingministries.workers.dev';
 
   static const String roomName = 'graceway-live';
 }
