@@ -7,51 +7,80 @@ import 'helpers.dart';
 class AudioPlayerPage extends StatefulWidget {
   final AudioItem item;
 
-  const AudioPlayerPage({super.key, required this.item});
+  const AudioPlayerPage({
+    super.key,
+    required this.item,
+  });
 
   @override
   State<AudioPlayerPage> createState() => _AudioPlayerPageState();
 }
 
 class _AudioPlayerPageState extends State<AudioPlayerPage> {
-  late final AudioPlayer _player;
+  // Always use the shared application player.
+  AudioPlayer get _player => AudioPlayerService.instance.player;
 
-  @override
-  void initState() {
-    super.initState();
-    _player = AudioPlayerService.instance.player;
-  }
+  String _fmt(Duration duration) {
+    final hours = duration.inHours;
+    final minutes = duration.inMinutes.remainder(60)
+        .toString().padLeft(2, '0');
+    final seconds = duration.inSeconds.remainder(60)
+        .toString().padLeft(2, '0');
 
-  String _fmt(Duration d) {
-    final h = d.inHours;
-    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return h > 0 ? '$h:$m:$s' : '$m:$s';
+    return hours > 0
+        ? '$hours:$minutes:$seconds'
+        : '$minutes:$seconds';
   }
 
   Future<void> _skip(Duration delta) async {
-    final pos = _player.position + delta;
-    final dur = _player.duration ?? Duration.zero;
+    try {
+      final current = _player.position;
+      final duration = _player.duration ?? Duration.zero;
 
-    Duration target;
-    if (pos < Duration.zero) {
-      target = Duration.zero;
-    } else if (dur > Duration.zero && pos > dur) {
-      target = dur;
-    } else {
-      target = pos;
+      var target = current + delta;
+
+      if (target < Duration.zero) {
+        target = Duration.zero;
+      }
+
+      if (duration > Duration.zero && target > duration) {
+        target = duration;
+      }
+
+      await AudioPlayerService.instance.seek(target);
+    } catch (e) {
+      debugPrint('Graceway seek error: $e');
     }
+  }
 
-    await _player.seek(target);
+  Future<void> _togglePlayback() async {
+    try {
+      await AudioPlayerService.instance.togglePlayPause();
+    } catch (e) {
+      debugPrint('Graceway playback error: $e');
+
+      if (mounted) {
+        say(context, 'Unable to control playback: $e', error: true);
+      }
+    }
+  }
+
+  Future<void> _changeSpeed(double? speed) async {
+    if (speed == null) return;
+
+    try {
+      await _player.setSpeed(speed);
+    } catch (e) {
+      debugPrint('Graceway speed error: $e');
+    }
   }
 
   Widget _artwork() {
     final url = widget.item.artworkUrl;
-    final hasArt = url != null && url.trim().isNotEmpty;
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(22),
-      child: hasArt
+      child: url != null && url.trim().isNotEmpty
           ? Image.network(
               url,
               height: 240,
@@ -71,7 +100,11 @@ class _AudioPlayerPageState extends State<AudioPlayerPage> {
         color: kBlue,
         borderRadius: BorderRadius.circular(22),
       ),
-      child: const Icon(Icons.music_note, size: 90, color: kGold),
+      child: const Icon(
+        Icons.music_note,
+        size: 90,
+        color: kGold,
+      ),
     );
   }
 
@@ -80,6 +113,8 @@ class _AudioPlayerPageState extends State<AudioPlayerPage> {
     return Scaffold(
       backgroundColor: kBg,
       appBar: AppBar(
+        backgroundColor: kBlue,
+        foregroundColor: Colors.white,
         title: Text(
           widget.item.title,
           overflow: TextOverflow.ellipsis,
@@ -93,6 +128,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage> {
               const SizedBox(height: 8),
               _artwork(),
               const SizedBox(height: 20),
+
               Text(
                 widget.item.title,
                 textAlign: TextAlign.center,
@@ -102,7 +138,9 @@ class _AudioPlayerPageState extends State<AudioPlayerPage> {
                   fontWeight: FontWeight.bold,
                 ),
               ),
+
               const SizedBox(height: 4),
+
               Text(
                 widget.item.artist,
                 textAlign: TextAlign.center,
@@ -111,20 +149,20 @@ class _AudioPlayerPageState extends State<AudioPlayerPage> {
 
               const SizedBox(height: 20),
 
-              // ---------- SEEK BAR ----------
+              // SEEK BAR
               StreamBuilder<Duration>(
                 stream: _player.positionStream,
-                builder: (context, snap) {
-                  final pos = snap.data ?? Duration.zero;
-                  final dur = _player.duration ?? Duration.zero;
-                  final maxMs = dur.inMilliseconds.toDouble();
-                  final posMs = pos.inMilliseconds.toDouble();
+                builder: (context, snapshot) {
+                  final position = snapshot.data ?? Duration.zero;
+                  final duration = _player.duration ?? Duration.zero;
 
-                  // FIX: clamp returns num, cast back to double.
-                  final double safeValue = maxMs > 0
-                      ? posMs.clamp(0.0, maxMs).toDouble()
+                  final max = duration.inMilliseconds.toDouble();
+                  final current = position.inMilliseconds.toDouble();
+
+                  final safeMax = max > 0 ? max : 1.0;
+                  final safeValue = max > 0
+                      ? current.clamp(0.0, max).toDouble()
                       : 0.0;
-                  final double safeMax = maxMs > 0 ? maxMs : 1.0;
 
                   return Column(
                     children: [
@@ -133,9 +171,12 @@ class _AudioPlayerPageState extends State<AudioPlayerPage> {
                         max: safeMax,
                         activeColor: kBlue,
                         inactiveColor: kBlue.withValues(alpha: 0.2),
-                        onChanged: maxMs > 0
-                            ? (v) => _player
-                                .seek(Duration(milliseconds: v.toInt()))
+                        onChanged: max > 0
+                            ? (value) {
+                                AudioPlayerService.instance.seek(
+                                  Duration(milliseconds: value.toInt()),
+                                );
+                              }
                             : null,
                       ),
                       Padding(
@@ -143,10 +184,8 @@ class _AudioPlayerPageState extends State<AudioPlayerPage> {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(_fmt(pos),
-                                style: const TextStyle(fontSize: 12)),
-                            Text(_fmt(dur),
-                                style: const TextStyle(fontSize: 12)),
+                            Text(_fmt(position)),
+                            Text(_fmt(duration)),
                           ],
                         ),
                       ),
@@ -155,31 +194,43 @@ class _AudioPlayerPageState extends State<AudioPlayerPage> {
                 },
               ),
 
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
 
-              // ---------- TRANSPORT CONTROLS ----------
+              // PLAYBACK CONTROLS
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
                   IconButton(
                     tooltip: 'Previous',
+                    iconSize: 30,
                     icon: const Icon(Icons.skip_previous_rounded),
-                    onPressed: () => AudioPlayerService.instance.previous(),
+                    onPressed: () async {
+                      try {
+                        await AudioPlayerService.instance.previous();
+                      } catch (e) {
+                        debugPrint('Previous track error: $e');
+                      }
+                    },
                   ),
+
                   IconButton(
-                    tooltip: 'Back 10s',
+                    tooltip: 'Back 10 seconds',
+                    iconSize: 30,
                     icon: const Icon(Icons.replay_10),
-                    onPressed: () => _skip(const Duration(seconds: -10)),
+                    onPressed: () => _skip(
+                      const Duration(seconds: -10),
+                    ),
                   ),
+
                   StreamBuilder<PlayerState>(
                     stream: _player.playerStateStream,
-                    builder: (context, snap) {
-                      final playing = snap.data?.playing ?? false;
-                      final processing = snap.data?.processingState;
+                    builder: (context, snapshot) {
+                      final state = snapshot.data ?? _player.playerState;
+                      final playing = state.playing;
 
-                      final isBuffering =
-                          processing == ProcessingState.loading ||
-                              processing == ProcessingState.buffering;
+                      final buffering =
+                          state.processingState == ProcessingState.loading ||
+                          state.processingState == ProcessingState.buffering;
 
                       return CircleAvatar(
                         radius: 34,
@@ -187,10 +238,11 @@ class _AudioPlayerPageState extends State<AudioPlayerPage> {
                         child: IconButton(
                           iconSize: 36,
                           color: Colors.white,
-                          icon: isBuffering
+                          onPressed: buffering ? null : _togglePlayback,
+                          icon: buffering
                               ? const SizedBox(
-                                  width: 26,
-                                  height: 26,
+                                  height: 25,
+                                  width: 25,
                                   child: CircularProgressIndicator(
                                     strokeWidth: 2.5,
                                     color: Colors.white,
@@ -201,52 +253,75 @@ class _AudioPlayerPageState extends State<AudioPlayerPage> {
                                       ? Icons.pause_rounded
                                       : Icons.play_arrow_rounded,
                                 ),
-                          onPressed: isBuffering
-                              ? null
-                              : () => playing
-                                  ? _player.pause()
-                                  : _player.play(),
                         ),
                       );
                     },
                   ),
+
                   IconButton(
-                    tooltip: 'Forward 30s',
+                    tooltip: 'Forward 30 seconds',
+                    iconSize: 30,
                     icon: const Icon(Icons.forward_30),
-                    onPressed: () => _skip(const Duration(seconds: 30)),
+                    onPressed: () => _skip(
+                      const Duration(seconds: 30),
+                    ),
                   ),
+
                   IconButton(
                     tooltip: 'Next',
+                    iconSize: 30,
                     icon: const Icon(Icons.skip_next_rounded),
-                    onPressed: () => AudioPlayerService.instance.next(),
+                    onPressed: () async {
+                      try {
+                        await AudioPlayerService.instance.next();
+                      } catch (e) {
+                        debugPrint('Next track error: $e');
+                      }
+                    },
                   ),
                 ],
               ),
 
-              const SizedBox(height: 16),
+              const SizedBox(height: 20),
 
-              // ---------- SPEED ----------
+              // PLAYBACK SPEED
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   const Text(
-                    'Speed: ',
+                    'Speed:',
                     style: TextStyle(fontWeight: FontWeight.w600),
                   ),
-                  DropdownButton<double>(
-                    value: _player.speed,
-                    items: const [0.75, 1.0, 1.25, 1.5, 2.0]
-                        .map(
-                          (s) => DropdownMenuItem<double>(
-                            value: s,
-                            child: Text('${s}x'),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (v) async {
-                      if (v == null) return;
-                      await _player.setSpeed(v);
-                      if (mounted) setState(() {});
+                  const SizedBox(width: 8),
+
+                  StreamBuilder<double>(
+                    stream: _player.speedStream,
+                    initialData: _player.speed,
+                    builder: (context, snapshot) {
+                      final speed = snapshot.data ?? 1.0;
+
+                      const speeds = [
+                        0.75,
+                        1.0,
+                        1.25,
+                        1.5,
+                        2.0,
+                      ];
+
+                      final selected = speeds.contains(speed)
+                          ? speed
+                          : 1.0;
+
+                      return DropdownButton<double>(
+                        value: selected,
+                        items: speeds.map((value) {
+                          return DropdownMenuItem<double>(
+                            value: value,
+                            child: Text('${value}x'),
+                          );
+                        }).toList(),
+                        onChanged: _changeSpeed,
+                      );
                     },
                   ),
                 ],
