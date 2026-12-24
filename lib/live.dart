@@ -508,10 +508,8 @@ class _LivePageState extends State<LivePage> {
 
       setState(() {
         _loading = false;
-        _errorMessage = 'Unable to play Graceway Radio. '
-            'Please check your internet connection and confirm '
-            'that the offline worship audio asset is included '
-            'in the app.';
+        // TEMPORARY: show the real errors while we debug.
+        _errorMessage = 'Radio: $error\n\nOffline: $fallbackError';
       });
 
       debugPrint('Graceway Radio fallback error: $fallbackError');
