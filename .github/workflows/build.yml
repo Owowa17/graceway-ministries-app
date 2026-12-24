@@ -149,6 +149,61 @@ jobs:
           print("Android permissions configured.")
           PY
 
+      - name: Configure background audio
+        shell: bash
+        run: |
+          set -e
+
+          python3 <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path("android/app/src/main/AndroidManifest.xml")
+          text = path.read_text()
+
+          def has(name):
+              return re.search(r'android:name\s*=\s*["\']' + re.escape(name) + r'["\']', text)
+
+          for p in ["WAKE_LOCK", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK"]:
+              name = "android.permission." + p
+              if not has(name):
+                  m = re.search(r'<manifest\b[^>]*>', text)
+                  line = f'\n    <uses-permission android:name="{name}" />'
+                  text = text[:m.end()] + line + text[m.end():]
+
+          activity = "com.ryanheise.audioservice.AudioServiceActivity"
+          if not has(activity):
+              text, n = re.subn(r'android:name\s*=\s*"[\w.]*\bMainActivity"',
+                                f'android:name="{activity}"', text)
+              if n != 1:
+                  raise SystemExit("ERROR: MainActivity not found in manifest")
+
+          extra = ""
+          if not has("com.ryanheise.audioservice.AudioService"):
+              extra += """
+                  <service android:name="com.ryanheise.audioservice.AudioService"
+                      android:foregroundServiceType="mediaPlayback"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.media.browse.MediaBrowserService" />
+                      </intent-filter>
+                  </service>
+          """
+          if not has("com.ryanheise.audioservice.MediaButtonReceiver"):
+              extra += """
+                  <receiver android:name="com.ryanheise.audioservice.MediaButtonReceiver"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MEDIA_BUTTON" />
+                      </intent-filter>
+                  </receiver>
+          """
+          text = text.replace("</application>", extra + "    </application>", 1)
+
+          path.write_text(text)
+          print(text)
+          PY
+
       - name: Configure Android Gradle versions
         shell: bash
         run: |
