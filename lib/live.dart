@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 
@@ -20,12 +19,12 @@ class GracewayRadioConfig {
       'https://graceway-radio.gracewayandhealingministries.workers.dev';
 
   static const String stationName = 'Graceway Radio';
+  static const String offlineAlbum = 'Graceway Offline Worship';
 
-  static const String tagline =
-      'Worship, Prayer and the Word of God.';
+  static const String tagline = 'Worship, Prayer and the Word of God.';
 
   static const Duration requestTimeout = Duration(seconds: 10);
-
+  static const Duration loadTimeout = Duration(seconds: 15);
   static const Duration liveCheckInterval = Duration(seconds: 15);
 }
 
@@ -44,6 +43,15 @@ class LivePage extends StatefulWidget {
 class _LivePageState extends State<LivePage> {
   AudioPlayer get _player => audioPlayerService.player;
 
+  // True when another screen (e.g. the Media Library) owns the player.
+  bool get _libraryInUse {
+    final tag = _player.sequenceState?.currentSource?.tag;
+
+    return tag is MediaItem &&
+        tag.album != GracewayRadioConfig.stationName &&
+        tag.album != GracewayRadioConfig.offlineAlbum;
+  }
+
   StreamSubscription<PlayerState>? _stateSub;
 
   Timer? _syncTimer;
@@ -61,8 +69,7 @@ class _LivePageState extends State<LivePage> {
   bool _isOfflineMode = false;
   bool _isLiveNow = false;
 
-  DateTime _lastSync =
-      DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastSync = DateTime.fromMillisecondsSinceEpoch(0);
 
   String? _errorMessage;
 
@@ -74,8 +81,7 @@ class _LivePageState extends State<LivePage> {
   // This prevents reloading the same MP3 on every refresh.
   String? _loadedSourceKey;
 
-  static const String _offlineAsset =
-      'assets/audio/offline_worship.mp3';
+  static const String _offlineAsset = 'assets/audio/offline_worship.mp3';
 
   static const String _offlineSourceKey =
       'asset:assets/audio/offline_worship.mp3';
@@ -98,14 +104,11 @@ class _LivePageState extends State<LivePage> {
 
   Future<void> _initializeRadio() async {
     try {
-      // Initialize the shared audio service before using it.
       await audioPlayerService.init();
 
       if (!mounted) return;
 
-      _stateSub = _player.playerStateStream.listen(
-        _onPlayerStateChanged,
-      );
+      _stateSub = _player.playerStateStream.listen(_onPlayerStateChanged);
 
       _initialized = true;
 
@@ -132,10 +135,7 @@ class _LivePageState extends State<LivePage> {
 
     if (state.processingState == ProcessingState.completed &&
         _wantPlaying) {
-      _scheduleSync(
-        const Duration(seconds: 1),
-        autoPlay: true,
-      );
+      _scheduleSync(const Duration(seconds: 1), autoPlay: true);
     }
   }
 
@@ -165,16 +165,20 @@ class _LivePageState extends State<LivePage> {
   // SYNC SCHEDULER
   // ==========================================================
 
-  void _scheduleSync(
-    Duration delay, {
-    required bool autoPlay,
-  }) {
+  void _scheduleSync(Duration delay, {required bool autoPlay}) {
     _syncTimer?.cancel();
 
     _syncTimer = Timer(delay, () {
-      if (mounted) {
-        _sync(autoPlay: autoPlay);
+      if (!mounted) return;
+
+      // Never take over audio started elsewhere.
+      if (_libraryInUse) {
+        _wantPlaying = false;
+        setState(() {});
+        return;
       }
+
+      _sync(autoPlay: autoPlay);
     });
   }
 
@@ -185,14 +189,11 @@ class _LivePageState extends State<LivePage> {
   String _nextLabel(dynamic next) {
     if (next is! Map) return '';
 
-    final startsAt = DateTime.tryParse(
-      next['startsAt']?.toString() ?? '',
-    );
+    final startsAt = DateTime.tryParse(next['startsAt']?.toString() ?? '');
 
     if (startsAt == null) return '';
 
-    final title =
-        next['title']?.toString() ?? 'Next programme';
+    final title = next['title']?.toString() ?? 'Next programme';
 
     final localTime = startsAt.toLocal();
 
@@ -213,11 +214,7 @@ class _LivePageState extends State<LivePage> {
 
     try {
       final response = await http
-          .get(
-            Uri.parse(
-              '${GracewayRadioConfig.apiUrl}/live_status',
-            ),
-          )
+          .get(Uri.parse('${GracewayRadioConfig.apiUrl}/live_status'))
           .timeout(GracewayRadioConfig.requestTimeout);
 
       if (response.statusCode != 200) return;
@@ -244,10 +241,14 @@ class _LivePageState extends State<LivePage> {
   // RADIO SERVER SYNCHRONISATION
   // ==========================================================
 
-  Future<void> _sync({
-    required bool autoPlay,
-  }) async {
+  Future<void> _sync({required bool autoPlay}) async {
     if (!mounted || !_initialized) return;
+
+    // Opening the Radio tab must not interrupt the library.
+    if (!autoPlay && _libraryInUse) {
+      setState(() => _loading = false);
+      return;
+    }
 
     if (_syncing) {
       _syncRequested = true;
@@ -269,9 +270,7 @@ class _LivePageState extends State<LivePage> {
       final since = DateTime.now().difference(_lastSync);
 
       if (since < const Duration(seconds: 3)) {
-        await Future<void>.delayed(
-          const Duration(seconds: 3) - since,
-        );
+        await Future<void>.delayed(const Duration(seconds: 3) - since);
       }
 
       if (!mounted) return;
@@ -281,15 +280,11 @@ class _LivePageState extends State<LivePage> {
       final stopwatch = Stopwatch()..start();
 
       final response = await http
-          .get(
-            Uri.parse('${GracewayRadioConfig.apiUrl}/now'),
-          )
+          .get(Uri.parse('${GracewayRadioConfig.apiUrl}/now'))
           .timeout(GracewayRadioConfig.requestTimeout);
 
       if (response.statusCode != 200) {
-        throw Exception(
-          'Radio server replied ${response.statusCode}',
-        );
+        throw Exception('Radio server replied ${response.statusCode}');
       }
 
       final dynamic data = jsonDecode(response.body);
@@ -298,15 +293,14 @@ class _LivePageState extends State<LivePage> {
         throw Exception('Unexpected radio server response');
       }
 
-      final int refresh =
-          (data['refreshAfter'] as num?)?.toInt() ?? 60;
+      final int refresh = (data['refreshAfter'] as num?)?.toInt() ?? 60;
 
       // ------------------------------------------------------
       // RADIO OFF AIR
       // ------------------------------------------------------
 
       if (data['status'] != 'playing') {
-        await _player.stop();
+        await _player.pause();
         await _player.setLoopMode(LoopMode.off);
 
         _loadedSourceKey = null;
@@ -350,12 +344,10 @@ class _LivePageState extends State<LivePage> {
         throw Exception('Radio audio URL is invalid');
       }
 
-      final int offset =
-          (data['offsetSeconds'] as num?)?.toInt() ?? 0;
+      final int offset = (data['offsetSeconds'] as num?)?.toInt() ?? 0;
 
-      final String programTitle =
-          data['programTitle']?.toString() ??
-              GracewayRadioConfig.stationName;
+      final String programTitle = data['programTitle']?.toString() ??
+          GracewayRadioConfig.stationName;
 
       final String trackTitle =
           data['trackTitle']?.toString() ?? 'Graceway Radio';
@@ -366,33 +358,29 @@ class _LivePageState extends State<LivePage> {
       // LOAD AUDIO ONLY WHEN THE URL CHANGES
       // ------------------------------------------------------
 
-      final bool sourceChanged =
-          _loadedSourceKey != sourceKey;
-
-      if (sourceChanged) {
-        await _player.stop();
+      if (_loadedSourceKey != sourceKey) {
+        await _player.pause();
         await _player.setLoopMode(LoopMode.off);
 
-        await _player.setAudioSource(
-          AudioSource.uri(
-            audioUri,
-            tag: MediaItem(
-              id: sourceKey,
-              title: trackTitle,
-              artist: programTitle,
-              album: GracewayRadioConfig.stationName,
-            ),
-          ),
-        );
+        await _player
+            .setAudioSource(
+              AudioSource.uri(
+                audioUri,
+                tag: MediaItem(
+                  id: sourceKey,
+                  title: trackTitle,
+                  artist: programTitle,
+                  album: GracewayRadioConfig.stationName,
+                ),
+              ),
+            )
+            .timeout(GracewayRadioConfig.loadTimeout);
 
         _loadedSourceKey = sourceKey;
 
         // Synchronize only when a new source is loaded.
-        final int elapsedSeconds =
-            stopwatch.elapsed.inSeconds;
-
         final Duration targetPosition = Duration(
-          seconds: (offset + elapsedSeconds).clamp(0, 86400),
+          seconds: (offset + stopwatch.elapsed.inSeconds).clamp(0, 86400),
         );
 
         if (targetPosition > Duration.zero) {
@@ -417,8 +405,6 @@ class _LivePageState extends State<LivePage> {
         _startPlayback();
       }
 
-      if (!mounted) return;
-
       setState(() {
         _idle = false;
         _loading = false;
@@ -431,9 +417,7 @@ class _LivePageState extends State<LivePage> {
       // Refresh server metadata without reloading the same MP3.
       if (_wantPlaying) {
         _scheduleSync(
-          Duration(
-            seconds: refresh.clamp(5, 300).toInt() + 1,
-          ),
+          Duration(seconds: refresh.clamp(5, 300).toInt() + 1),
           autoPlay: true,
         );
       }
@@ -464,24 +448,29 @@ class _LivePageState extends State<LivePage> {
   // OFFLINE WORSHIP FALLBACK
   // ==========================================================
 
-  Future<void> _playOfflineFallback({
-    Object? error,
-  }) async {
+  Future<void> _playOfflineFallback({Object? error}) async {
+    if (!_wantPlaying && _libraryInUse) {
+      if (mounted) setState(() => _loading = false);
+      return;
+    }
+
     try {
       if (_loadedSourceKey != _offlineSourceKey) {
-        await _player.stop();
+        await _player.pause();
 
-        await _player.setAudioSource(
-          AudioSource.asset(
-            _offlineAsset,
-            tag: const MediaItem(
-              id: 'graceway-offline-worship',
-              title: 'Worship and Encouragement',
-              artist: 'Graceway Radio',
-              album: 'Graceway Offline Worship',
-            ),
-          ),
-        );
+        await _player
+            .setAudioSource(
+              AudioSource.asset(
+                _offlineAsset,
+                tag: const MediaItem(
+                  id: 'graceway-offline-worship',
+                  title: 'Worship and Encouragement',
+                  artist: 'Graceway Radio',
+                  album: GracewayRadioConfig.offlineAlbum,
+                ),
+              ),
+            )
+            .timeout(GracewayRadioConfig.loadTimeout);
 
         await _player.setLoopMode(LoopMode.one);
 
@@ -505,34 +494,27 @@ class _LivePageState extends State<LivePage> {
         _nextText = 'Waiting for internet to reconnect...';
       });
 
-      _scheduleSync(
-        const Duration(seconds: 30),
-        autoPlay: _wantPlaying,
-      );
+      _scheduleSync(const Duration(seconds: 30), autoPlay: _wantPlaying);
     } catch (fallbackError) {
       _wantPlaying = false;
       _isOfflineMode = false;
       _loadedSourceKey = null;
 
       try {
-        await _player.stop();
+        await _player.pause();
       } catch (_) {}
 
       if (!mounted) return;
 
       setState(() {
         _loading = false;
-        _errorMessage =
-            'Unable to play Graceway Radio. '
+        _errorMessage = 'Unable to play Graceway Radio. '
             'Please check your internet connection and confirm '
             'that the offline worship audio asset is included '
             'in the app.';
       });
 
-      debugPrint(
-        'Graceway Radio fallback error: $fallbackError',
-      );
-
+      debugPrint('Graceway Radio fallback error: $fallbackError');
       debugPrint('Original radio error: $error');
     }
   }
@@ -543,6 +525,18 @@ class _LivePageState extends State<LivePage> {
 
   Future<void> _toggle() async {
     if (!_initialized || _loading) return;
+
+    // Reload the radio if something else replaced its audio.
+    final tag = _player.sequenceState?.currentSource?.tag;
+    final radioId =
+        _isOfflineMode ? 'graceway-offline-worship' : _loadedSourceKey;
+
+    if (tag is! MediaItem || tag.id != radioId) {
+      _syncTimer?.cancel();
+      _loadedSourceKey = null;
+      _isOfflineMode = false;
+      _wantPlaying = false;
+    }
 
     if (_wantPlaying) {
       _wantPlaying = false;
@@ -566,17 +560,10 @@ class _LivePageState extends State<LivePage> {
     if (_loadedSourceKey != null && !_idle) {
       _startPlayback();
 
-      if (!_isOfflineMode) {
-        _scheduleSync(
-          const Duration(seconds: 45),
-          autoPlay: true,
-        );
-      } else {
-        _scheduleSync(
-          const Duration(seconds: 30),
-          autoPlay: true,
-        );
-      }
+      _scheduleSync(
+        Duration(seconds: _isOfflineMode ? 30 : 45),
+        autoPlay: true,
+      );
 
       return;
     }
@@ -593,12 +580,11 @@ class _LivePageState extends State<LivePage> {
 
     _syncTimer?.cancel();
 
-    _lastSync =
-        DateTime.fromMillisecondsSinceEpoch(0);
+    _lastSync = DateTime.fromMillisecondsSinceEpoch(0);
 
     if (_isOfflineMode) {
       try {
-        await _player.stop();
+        await _player.pause();
       } catch (_) {}
 
       _isOfflineMode = false;
@@ -628,17 +614,14 @@ class _LivePageState extends State<LivePage> {
 
     await Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => const GracewayLivePage(
-          broadcaster: false,
-        ),
+        builder: (_) => const GracewayLivePage(broadcaster: false),
       ),
     );
 
     if (wasPlaying && mounted) {
       _wantPlaying = true;
 
-      _lastSync =
-          DateTime.fromMillisecondsSinceEpoch(0);
+      _lastSync = DateTime.fromMillisecondsSinceEpoch(0);
 
       await _sync(autoPlay: true);
     }
@@ -654,9 +637,7 @@ class _LivePageState extends State<LivePage> {
 
   void _openLiveStudio() {
     Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => const GracewayLiveStudioPage(),
-      ),
+      MaterialPageRoute(builder: (_) => const GracewayLiveStudioPage()),
     );
   }
 
@@ -703,10 +684,7 @@ class _LivePageState extends State<LivePage> {
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
-                      colors: [
-                        Colors.red.shade700,
-                        Colors.red.shade900,
-                      ],
+                      colors: [Colors.red.shade700, Colors.red.shade900],
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
                     ),
@@ -787,10 +765,7 @@ class _LivePageState extends State<LivePage> {
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   colors: _isOfflineMode
-                      ? [
-                          Colors.grey.shade700,
-                          Colors.grey.shade900,
-                        ]
+                      ? [Colors.grey.shade700, Colors.grey.shade900]
                       : const [
                           kBlue,
                           Color(0xFF244E9D),
@@ -817,15 +792,10 @@ class _LivePageState extends State<LivePage> {
                     decoration: BoxDecoration(
                       color: Colors.white.withValues(alpha: 0.12),
                       shape: BoxShape.circle,
-                      border: Border.all(
-                        color: kGold,
-                        width: 2,
-                      ),
+                      border: Border.all(color: kGold, width: 2),
                     ),
                     child: Icon(
-                      _isOfflineMode
-                          ? Icons.wifi_off
-                          : Icons.graphic_eq,
+                      _isOfflineMode ? Icons.wifi_off : Icons.graphic_eq,
                       size: 58,
                       color: kGold,
                     ),
@@ -878,8 +848,7 @@ class _LivePageState extends State<LivePage> {
                       final state = snapshot.data;
 
                       final playing =
-                          (state?.playing ?? false) &&
-                          _wantPlaying;
+                          (state?.playing ?? false) && _wantPlaying;
 
                       final waiting = _loading;
 
@@ -890,9 +859,8 @@ class _LivePageState extends State<LivePage> {
                       } else if (_idle) {
                         status = 'OFF AIR';
                       } else if (_isOfflineMode) {
-                        status = playing
-                            ? 'OFFLINE PLAYBACK'
-                            : 'OFFLINE MODE';
+                        status =
+                            playing ? 'OFFLINE PLAYBACK' : 'OFFLINE MODE';
                       } else if (playing) {
                         status = 'ON AIR';
                       } else {
@@ -904,9 +872,7 @@ class _LivePageState extends State<LivePage> {
                           Text(
                             status,
                             style: TextStyle(
-                              color: _isOfflineMode
-                                  ? Colors.orange
-                                  : kGold,
+                              color: _isOfflineMode ? Colors.orange : kGold,
                               fontSize: 12,
                               fontWeight: FontWeight.bold,
                               letterSpacing: 1.5,
@@ -931,9 +897,7 @@ class _LivePageState extends State<LivePage> {
                             Text(
                               _track,
                               textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                color: Colors.white70,
-                              ),
+                              style: const TextStyle(color: Colors.white70),
                             ),
                           ],
 
@@ -1007,10 +971,7 @@ class _LivePageState extends State<LivePage> {
                     ),
                     TextButton.icon(
                       onPressed: _loading ? null : _retryRadio,
-                      icon: const Icon(
-                        Icons.refresh,
-                        color: kGold,
-                      ),
+                      icon: const Icon(Icons.refresh, color: kGold),
                       label: const Text(
                         'Try again',
                         style: TextStyle(color: kGold),
@@ -1041,10 +1002,7 @@ class _LivePageState extends State<LivePage> {
               'prayer and the message of God. '
               'Graceway Radio brings you spiritual nourishment '
               'wherever you are.',
-              style: TextStyle(
-                height: 1.6,
-                color: Colors.black87,
-              ),
+              style: TextStyle(height: 1.6, color: Colors.black87),
             ),
 
             const SizedBox(height: 24),
@@ -1056,9 +1014,7 @@ class _LivePageState extends State<LivePage> {
               decoration: BoxDecoration(
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: kGold.withValues(alpha: 0.45),
-                ),
+                border: Border.all(color: kGold.withValues(alpha: 0.45)),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1091,10 +1047,7 @@ class _LivePageState extends State<LivePage> {
                     'Go live, watch live and follow Graceway '
                     'on your favourite platforms. '
                     'Video and audio broadcasting remain available.',
-                    style: TextStyle(
-                      height: 1.5,
-                      color: Colors.black87,
-                    ),
+                    style: TextStyle(height: 1.5, color: Colors.black87),
                   ),
 
                   const SizedBox(height: 16),
@@ -1105,9 +1058,7 @@ class _LivePageState extends State<LivePage> {
                       style: FilledButton.styleFrom(
                         backgroundColor: kBlue,
                         foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(
-                          vertical: 14,
-                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 14),
                       ),
                       onPressed: _openLiveStudio,
                       icon: const Icon(Icons.video_call),
