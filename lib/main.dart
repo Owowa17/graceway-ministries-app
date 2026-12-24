@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
@@ -1051,6 +1050,224 @@ class _HomePageState extends State<HomePage> {
   }
 
   // ============================================================
+  // UNIFIED DAILY GRACE DEVOTIONAL SECTION
+  // Pastor profile header + signed avatar next to _title.
+  // ============================================================
+
+  Widget _buildDevotionalSection() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 20),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.06),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Pastor profile header attached to the Daily Grace devotional.
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: kBlue.withValues(alpha: 0.04),
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(16),
+              ),
+            ),
+            child: Row(
+              children: [
+                const PastorAvatar(radius: 28),
+                const SizedBox(width: 14),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Michael Owowa',
+                        style: TextStyle(
+                          color: kBlue,
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      SizedBox(height: 2),
+                      Text(
+                        'Healing for the broken. Grace for the journey.',
+                        style: TextStyle(
+                          color: Colors.black54,
+                          fontStyle: FontStyle.italic,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const Divider(height: 1, thickness: 1),
+
+          Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Signed header row: small avatar next to _title.
+                Row(
+                  children: [
+                    const PastorAvatar(radius: 16),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _title,
+                        style: const TextStyle(
+                          color: kBlue,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 14),
+
+                if (_verse.isNotEmpty) ...[
+                  Text(
+                    _verse,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: kGold,
+                      fontSize: 15,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+
+                if (_loading)
+                  const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(16),
+                      child: CircularProgressIndicator(
+                        color: kGold,
+                      ),
+                    ),
+                  )
+                else if (_message.isEmpty)
+                  const Text(
+                    'No content available. Pull down to refresh.',
+                    style: TextStyle(
+                      fontSize: 15,
+                      height: 1.5,
+                      color: Colors.black54,
+                    ),
+                  )
+                else ...[
+                  if (_refreshing)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: LinearProgressIndicator(
+                        color: kGold,
+                        backgroundColor:
+                            kGold.withValues(alpha: 0.15),
+                        minHeight: 2,
+                      ),
+                    ),
+
+                  Text(
+                    _message,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      height: 1.5,
+                    ),
+                  ),
+
+                  if (_prayer.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Prayer',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: kBlue,
+                        fontSize: 15,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _prayer,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        height: 1.5,
+                        fontStyle: FontStyle.italic,
+                      ),
+                    ),
+                  ],
+
+                  const Divider(height: 32),
+
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      TextButton.icon(
+                        onPressed:
+                            _generatingVideo ? null : _generateShort,
+                        icon: _generatingVideo
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: kBlue,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.videocam_outlined,
+                                color: kBlue,
+                              ),
+                        label: Text(
+                          _generatingVideo
+                              ? 'Queueing...'
+                              : 'Create Short',
+                          style: const TextStyle(
+                            color: kBlue,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: _shareDevotional,
+                        icon: const Icon(
+                          Icons.share_outlined,
+                          color: kBlue,
+                        ),
+                        label: const Text(
+                          'Share on WhatsApp',
+                          style: TextStyle(
+                            color: kBlue,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ============================================================
   // HOME UI
   // ============================================================
 
@@ -1139,39 +1356,6 @@ class _HomePageState extends State<HomePage> {
             ),
 
             const SizedBox(height: 16),
-
-            // ---------------- PASTOR ----------------
-
-            const Center(
-              child: PastorAvatar(radius: 40),
-            ),
-
-            const SizedBox(height: 12),
-
-            const Center(
-              child: Text(
-                'Michael Owowa',
-                style: TextStyle(
-                  color: kBlue,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-
-            const Center(
-              child: Text(
-                'Healing for the broken. Grace for the journey.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Colors.black54,
-                  fontStyle: FontStyle.italic,
-                  fontSize: 14,
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 24),
 
             // ---------------- MEDIA LIBRARY CARD ----------------
 
@@ -1387,135 +1571,9 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
 
-            // ---------------- DAILY DEVOTIONAL CARD ----------------
+            // ---------------- DAILY GRACE DEVOTIONAL ----------------
 
-            SectionCard(
-              title: _title,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (_verse.isNotEmpty) ...[
-                    Text(
-                      _verse,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: kGold,
-                        fontSize: 15,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-
-                  if (_loading)
-                    const Center(
-                      child: Padding(
-                        padding: EdgeInsets.all(16),
-                        child: CircularProgressIndicator(
-                          color: kGold,
-                        ),
-                      ),
-                    )
-                  else if (_message.isEmpty)
-                    const Text(
-                      'No content available. Pull down to refresh.',
-                      style: TextStyle(
-                        fontSize: 15,
-                        height: 1.5,
-                        color: Colors.black54,
-                      ),
-                    )
-                  else ...[
-                    if (_refreshing)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: LinearProgressIndicator(
-                          color: kGold,
-                          backgroundColor:
-                              kGold.withValues(alpha: 0.15),
-                          minHeight: 2,
-                        ),
-                      ),
-
-                    Text(
-                      _message,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        height: 1.5,
-                      ),
-                    ),
-
-                    if (_prayer.isNotEmpty) ...[
-                      const SizedBox(height: 16),
-                      const Text(
-                        'Prayer',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: kBlue,
-                          fontSize: 15,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        _prayer,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          height: 1.5,
-                          fontStyle: FontStyle.italic,
-                        ),
-                      ),
-                    ],
-
-                    const Divider(height: 32),
-
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        TextButton.icon(
-                          onPressed:
-                              _generatingVideo ? null : _generateShort,
-                          icon: _generatingVideo
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: kBlue,
-                                  ),
-                                )
-                              : const Icon(
-                                  Icons.videocam_outlined,
-                                  color: kBlue,
-                                ),
-                          label: Text(
-                            _generatingVideo
-                                ? 'Queueing...'
-                                : 'Create Short',
-                            style: const TextStyle(
-                              color: kBlue,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                        TextButton.icon(
-                          onPressed: _shareDevotional,
-                          icon: const Icon(
-                            Icons.share_outlined,
-                            color: kBlue,
-                          ),
-                          label: const Text(
-                            'Share on WhatsApp',
-                            style: TextStyle(
-                              color: kBlue,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ],
-              ),
-            ),
+            _buildDevotionalSection(),
 
             const SizedBox(height: 16),
 
