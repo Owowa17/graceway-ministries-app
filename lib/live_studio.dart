@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -17,14 +16,8 @@ import 'helpers.dart';
 // ============================================================
 
 class GracewayLiveConfig {
-  // IMPORTANT:
-  // The rest of the app (radio_rooms.dart / media_library.dart) uses
-  // `graceway-live.gracewayandhealingministries.workers.dev`.
-  //
-  // If your deployed Worker is actually at `graceway-live-api`, change
-  // this constant to that URL instead.
   static const String workerUrl =
-      'https://graceway-live-api.gracewayandhealingministries.workers.dev';
+      'https://graceway-live.gracewayandhealingministries.workers.dev';
 
   static const String roomName = 'graceway-live';
 }
@@ -445,7 +438,6 @@ class _GracewayLivePageState extends State<GracewayLivePage>
   final List<_ChatMessage> _chatMessages = [];
   final Set<String> _seenMessageIds = {};
 
-  // Typing state: display name -> expiry timer
   final Map<String, Timer> _typingExpiry = {};
   Timer? _myTypingTimer;
   bool _myTypingSent = false;
@@ -650,7 +642,7 @@ class _GracewayLivePageState extends State<GracewayLivePage>
 
     _roomListener!.on<lk.RoomDisconnectedEvent>((event) {
       if (!mounted) return;
-      if (_room == null) return; // intentional leave
+      if (_room == null) return;
       setState(() {
         _connected = false;
         _connecting = false;
@@ -681,8 +673,10 @@ class _GracewayLivePageState extends State<GracewayLivePage>
       if (decoded is! Map) return;
 
       final type = decoded['type']?.toString() ?? '';
-      final fallbackSender = event.sender != null
-          ? _displayNameOf(event.sender!)
+
+      // LiveKit 2.x DataReceivedEvent exposes `participant`, not `sender`.
+      final fallbackSender = event.participant != null
+          ? _displayNameOf(event.participant!)
           : 'Participant';
 
       final sender = (decoded['sender'] ?? fallbackSender).toString();
@@ -727,7 +721,7 @@ class _GracewayLivePageState extends State<GracewayLivePage>
       }
 
       if (type == 'live_ended') {
-        _addSystemMessage('${sender} ended the live stream.');
+        _addSystemMessage('$sender ended the live stream.');
         return;
       }
     } catch (e) {
@@ -891,8 +885,6 @@ class _GracewayLivePageState extends State<GracewayLivePage>
       _myIdentity = room.localParticipant?.identity ?? _myName;
 
       if (widget.broadcaster) {
-        // Camera and mic are optional after permission was granted;
-        // catch individually so audio can still work if camera fails.
         try {
           await room.localParticipant?.setCameraEnabled(true);
         } catch (e) {
@@ -919,10 +911,8 @@ class _GracewayLivePageState extends State<GracewayLivePage>
         _connected = true;
         _permissionBlocked = false;
 
-        _micOn = widget.broadcaster &&
-            (room.localParticipant?.isMicrophoneEnabled() ?? false);
-        _camOn = widget.broadcaster &&
-            (room.localParticipant?.isCameraEnabled() ?? false);
+        _micOn = widget.broadcaster;
+        _camOn = widget.broadcaster;
 
         _status = widget.broadcaster
             ? 'You are LIVE'
@@ -989,14 +979,13 @@ class _GracewayLivePageState extends State<GracewayLivePage>
 
       for (final pub in local.videoTrackPublications) {
         final track = pub.track;
-        if (track != null && !pub.muted) {
+        if (track is lk.VideoTrack && !pub.muted) {
           return track;
         }
       }
       return null;
     }
 
-    // Viewer: prefer host video, then any remote video.
     lk.RemoteParticipant? host;
     for (final p in room.remoteParticipants.values) {
       if (_isHostParticipant(p)) {
@@ -1022,7 +1011,9 @@ class _GracewayLivePageState extends State<GracewayLivePage>
     for (final pub in p.videoTrackPublications) {
       if (!pub.subscribed) continue;
       final track = pub.track;
-      if (track != null) return track;
+      if (track is lk.VideoTrack) {
+        return track;
+      }
     }
     return null;
   }
@@ -1270,9 +1261,7 @@ class _GracewayLivePageState extends State<GracewayLivePage>
       body: SafeArea(
         child: Column(
           children: [
-            // ================================================
             // VIDEO / STATUS AREA
-            // ================================================
             Expanded(
               flex: 3,
               child: Container(
@@ -1286,7 +1275,6 @@ class _GracewayLivePageState extends State<GracewayLivePage>
                     else
                       _buildVideoPlaceholder(),
 
-                    // Top-left live/host badge
                     if (_connected)
                       Positioned(
                         top: 12,
@@ -1328,7 +1316,6 @@ class _GracewayLivePageState extends State<GracewayLivePage>
                         ),
                       ),
 
-                    // Top-right viewer count
                     if (_connected)
                       Positioned(
                         top: 12,
@@ -1368,9 +1355,7 @@ class _GracewayLivePageState extends State<GracewayLivePage>
               ),
             ),
 
-            // ================================================
             // PARTICIPANT STRIP
-            // ================================================
             if (_connected && participants.isNotEmpty)
               Container(
                 height: 68,
@@ -1488,16 +1473,13 @@ class _GracewayLivePageState extends State<GracewayLivePage>
                 ),
               ),
 
-            // ================================================
             // CHAT + CONTROLS
-            // ================================================
             Expanded(
               flex: 2,
               child: Container(
                 color: Colors.black,
                 child: Column(
                   children: [
-                    // Status row
                     Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 16,
@@ -1538,7 +1520,6 @@ class _GracewayLivePageState extends State<GracewayLivePage>
                       ),
                     ),
 
-                    // Chat messages
                     Expanded(
                       child: _connected
                           ? ListView.builder(
@@ -1606,7 +1587,6 @@ class _GracewayLivePageState extends State<GracewayLivePage>
                             ),
                     ),
 
-                    // Typing indicator
                     if (_connected && typing != null)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
@@ -1637,7 +1617,6 @@ class _GracewayLivePageState extends State<GracewayLivePage>
                         ),
                       ),
 
-                    // Chat input
                     if (_connected)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
@@ -1688,7 +1667,6 @@ class _GracewayLivePageState extends State<GracewayLivePage>
                         ),
                       ),
 
-                    // Broadcaster controls + leave/end
                     Padding(
                       padding: const EdgeInsets.only(
                         bottom: 12,
@@ -1791,12 +1769,12 @@ class _GracewayLivePageState extends State<GracewayLivePage>
 
     if (_connected) {
       if (widget.broadcaster) {
-        return Center(
+        return const Center(
           child: Padding(
-            padding: const EdgeInsets.all(20),
+            padding: EdgeInsets.all(20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              children: const [
+              children: [
                 Icon(
                   Icons.videocam_off_outlined,
                   color: Colors.white70,
@@ -1824,7 +1802,6 @@ class _GracewayLivePageState extends State<GracewayLivePage>
         );
       }
 
-      // Viewer waiting for host video
       final hostPresent = _hostIsPresent();
 
       return Center(
