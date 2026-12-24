@@ -133,6 +133,26 @@ class _LivePageState extends State<LivePage> {
   void _onPlayerStateChanged(PlayerState state) {
     if (!mounted) return;
 
+    // Follow play/pause/stop from the mini player or notification.
+    final settled = state.processingState == ProcessingState.ready ||
+        state.processingState == ProcessingState.idle;
+    final playing =
+        state.playing && state.processingState == ProcessingState.ready;
+
+    if (settled &&
+        !_syncing &&
+        !_libraryInUse &&
+        _loadedSourceKey != null &&
+        playing != _wantPlaying) {
+      setState(() => _wantPlaying = playing);
+
+      if (playing) {
+        _scheduleSync(const Duration(seconds: 45), autoPlay: true);
+      } else {
+        _syncTimer?.cancel();
+      }
+    }
+
     if (state.processingState == ProcessingState.completed &&
         _wantPlaying) {
       _scheduleSync(const Duration(seconds: 1), autoPlay: true);
@@ -508,8 +528,8 @@ class _LivePageState extends State<LivePage> {
 
       setState(() {
         _loading = false;
-        // TEMPORARY: show the real errors while we debug.
-        _errorMessage = 'Radio: $error\n\nOffline: $fallbackError';
+        _errorMessage = 'Unable to play Graceway Radio. '
+            'Please check your internet connection and try again.';
       });
 
       debugPrint('Graceway Radio fallback error: $fallbackError');
