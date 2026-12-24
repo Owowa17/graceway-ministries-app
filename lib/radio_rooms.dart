@@ -4,9 +4,13 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_background/just_audio_background.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
+
+import 'audio_player_service.dart';
 
 // ============================================================
 // GRACEWAY RADIO — OPEN LINE AUDIO ROOM
@@ -17,6 +21,10 @@ const String _workerUrl =
     'https://graceway-live-api.gracewayandhealingministries.workers.dev';
 
 const String _fixedRoom = 'graceway-live';
+
+// Music a listener hears while waiting for the host.
+const String _waitingAsset = 'assets/audio/offline_worship.mp3';
+const double _waitingVolume = 0.25;
 
 const Color _blue = Color(0xFF14307A);
 const Color _gold = Color(0xFFC9A24B);
@@ -52,6 +60,10 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   bool _handRaised = false;
   bool _speaking = false;
 
+  bool _waitingMusicOn = false;
+  bool _musicBusy = false;
+  bool _closed = false;
+
   final Set<String> _raisedHands = {};
   final Set<String> _hostIdentities = {};
 
@@ -77,6 +89,12 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     return result;
   }
 
+  // Someone who is allowed to talk (the host) is in the room.
+  bool get _hostPresent =>
+      _room?.remoteParticipants.values
+          .any((p) => p.permissions.canPublish == true) ??
+      false;
+
   @override
   void initState() {
     super.initState();
@@ -85,6 +103,9 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
 
   @override
   void dispose() {
+    _closed = true;
+    unawaited(_updateWaitingMusic());
+
     _pollTimer?.cancel();
     _nameController.dispose();
     _roomCodeController.dispose();
@@ -100,6 +121,57 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   }
 
   // ----------------------------------------------------------
+  // WAITING-ROOM MUSIC (listeners only)
+  // Uses the app's single shared player.
+  // ----------------------------------------------------------
+
+  bool get _wantsWaitingMusic =>
+      !_closed && _connected && !_isHost && !_speaking && !_hostPresent;
+
+  Future<void> _updateWaitingMusic() async {
+    if (_musicBusy) return;
+    _musicBusy = true;
+
+    final player = audioPlayerService.player;
+
+    try {
+      // Loop, because the room can change while audio is loading.
+      while (_wantsWaitingMusic != _waitingMusicOn) {
+        if (_wantsWaitingMusic) {
+          _waitingMusicOn = true;
+
+          await player.pause();
+          await player.setAudioSource(
+            AudioSource.asset(
+              _waitingAsset,
+              tag: const MediaItem(
+                id: 'graceway-waiting-room',
+                title: 'Waiting for the host',
+                artist: 'Graceway Worship',
+                album: 'Graceway Waiting Room',
+              ),
+            ),
+          );
+          await player.setLoopMode(LoopMode.one);
+          await player.setVolume(_waitingVolume);
+
+          if (_wantsWaitingMusic) unawaited(player.play());
+        } else {
+          _waitingMusicOn = false;
+
+          await player.pause();
+          await player.setVolume(1.0);
+          await player.setLoopMode(LoopMode.off);
+        }
+      }
+    } catch (e) {
+      debugPrint('Waiting room music error: $e');
+    } finally {
+      _musicBusy = false;
+    }
+  }
+
+  // ----------------------------------------------------------
   // HTTP API
   // ----------------------------------------------------------
 
@@ -108,8 +180,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     Map<String, dynamic> data, {
     String? sessionToken,
   }) async {
-    final url =
-        '${_workerUrl.replaceAll(RegExp(r'/+$'), '')}/$endpoint';
+    final url = '${_workerUrl.replaceAll(RegExp(r'/+$'), '')}/$endpoint';
 
     final headers = <String, String>{
       'Content-Type': 'application/json',
@@ -124,11 +195,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
 
     try {
       response = await http
-          .post(
-            Uri.parse(url),
-            headers: headers,
-            body: jsonEncode(data),
-          )
+          .post(Uri.parse(url), headers: headers, body: jsonEncode(data))
           .timeout(const Duration(seconds: 20));
     } catch (e) {
       throw _RadioApiException(0, _friendlyNetworkError(e));
@@ -332,11 +399,13 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
       }
     }
 
+    // Stop radio or library audio so it does not cover the room.
+    try {
+      await audioPlayerService.pause();
+    } catch (_) {}
+
     final newRoom = Room(
-      roomOptions: const RoomOptions(
-        adaptiveStream: false,
-        dynacast: true,
-      ),
+      roomOptions: const RoomOptions(adaptiveStream: false, dynacast: true),
     );
 
     try {
@@ -344,12 +413,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
             const Duration(seconds: 20),
           );
 
-      if (isHost) {
-        await newRoom.localParticipant?.setMicrophoneEnabled(true);
-      } else {
-        await newRoom.localParticipant?.setMicrophoneEnabled(false);
-      }
-
+      await newRoom.localParticipant?.setMicrophoneEnabled(isHost);
       await newRoom.localParticipant?.setCameraEnabled(false);
 
       newRoom.addListener(_onRoomChanged);
@@ -359,11 +423,12 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
       // The server changes the participant's actual LiveKit permission.
       // This event is the source of truth for speaking access.
       listener.on<ParticipantPermissionsUpdatedEvent>((event) {
+        unawaited(_updateWaitingMusic());
+
         if (isHost) return;
         if (event.participant.identity != liveIdentity) return;
 
-        final canPublish =
-            event.participant.permissions.canPublish == true;
+        final canPublish = event.participant.permissions.canPublish == true;
 
         if (canPublish) {
           _enableMicAfterGrant();
@@ -396,10 +461,26 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
         } catch (_) {}
       });
 
+      // Tell people who join later who the host is.
+      listener.on<ParticipantConnectedEvent>((event) {
+        unawaited(_updateWaitingMusic());
+
+        if (!isHost) return;
+
+        Future<void>.delayed(const Duration(seconds: 1), () {
+          return _publishData({
+            'type': 'host_hello',
+            'identity': liveIdentity,
+          });
+        });
+      });
+
       listener.on<ParticipantDisconnectedEvent>((event) {
         final identity = event.participant.identity;
         _raisedHands.remove(identity);
         _hostIdentities.remove(identity);
+
+        unawaited(_updateWaitingMusic());
 
         if (mounted) setState(() {});
       });
@@ -435,6 +516,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
         if (mounted) setState(() {});
       }
 
+      unawaited(_updateWaitingMusic());
       _startPolling();
     } catch (e) {
       await newRoom.disconnect();
@@ -469,6 +551,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
         });
       }
 
+      unawaited(_updateWaitingMusic());
       _showMessage('You are invited to speak.');
     } catch (e) {
       _showError('Could not enable microphone: $e');
@@ -486,6 +569,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
         });
       }
 
+      unawaited(_updateWaitingMusic());
       _showMessage('Your speaking permission was revoked.');
     } catch (_) {}
   }
@@ -498,7 +582,10 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     _pollTimer?.cancel();
 
     _pollTimer = Timer.periodic(const Duration(seconds: 3), (_) {
-      if (mounted && _connected) setState(() {});
+      if (mounted && _connected) {
+        unawaited(_updateWaitingMusic());
+        setState(() {});
+      }
     });
   }
 
@@ -518,29 +605,19 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
 
     setState(() => _handRaised = next);
 
-    if (next) {
-      await _publishData({
-        'type': 'hand_raised',
-        'identity': _liveIdentity,
-      });
+    await _publishData({
+      'type': next ? 'hand_raised' : 'hand_lowered',
+      'identity': _liveIdentity,
+    });
 
-      _showMessage('Hand raised. The host will see it.');
-    } else {
-      await _publishData({
-        'type': 'hand_lowered',
-        'identity': _liveIdentity,
-      });
-    }
+    if (next) _showMessage('Hand raised. The host will see it.');
   }
 
   Future<void> _publishData(Map<String, dynamic> payload) async {
     try {
       final bytes = Uint8List.fromList(utf8.encode(jsonEncode(payload)));
 
-      await _room?.localParticipant?.publishData(
-        bytes,
-        reliable: true,
-      );
+      await _room?.localParticipant?.publishData(bytes, reliable: true);
     } catch (_) {}
   }
 
@@ -619,11 +696,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     if (!confirmed) return;
 
     try {
-      await _post(
-        'end',
-        {},
-        sessionToken: _sessionToken,
-      );
+      await _post('end', {}, sessionToken: _sessionToken);
 
       await _disconnect();
       _showMessage('Room ended successfully.');
@@ -693,6 +766,10 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   Future<void> _disconnect() async {
     _pollTimer?.cancel();
 
+    // Stop the waiting music first.
+    _connected = false;
+    await _updateWaitingMusic();
+
     final oldRoom = _room;
     _room = null;
 
@@ -736,9 +813,9 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   Future<void> _shareRoom() async {
     if (_roomName.isEmpty) return;
 
-    final message =
-        'Join me on Graceway Radio — room: $_roomName\n\n'
-        'Open the Graceway app → tap the microphone icon → Join as Listener.\n\n'
+    final message = 'Join me on Graceway Radio — room: $_roomName\n\n'
+        'Open the Graceway app → tap the microphone icon → '
+        'Join as Listener.\n\n'
         'Install: https://owowa17.github.io/graceway-ministries-app/';
 
     final uri = Uri.parse(
@@ -746,10 +823,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     );
 
     try {
-      final ok = await launchUrl(
-        uri,
-        mode: LaunchMode.externalApplication,
-      );
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
 
       if (!ok && mounted) {
         await Clipboard.setData(ClipboardData(text: message));
@@ -774,10 +848,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
     if (!mounted) return;
 
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(msg),
-        backgroundColor: Colors.red.shade700,
-      ),
+      SnackBar(content: Text(msg), backgroundColor: Colors.red.shade700),
     );
   }
 
@@ -920,9 +991,9 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
             Icons.headset_mic_outlined,
           ),
           const SizedBox(height: 6),
-          Text(
+          const Text(
             'Server room code: $_fixedRoom',
-            style: const TextStyle(fontSize: 11, color: Colors.black54),
+            style: TextStyle(fontSize: 11, color: Colors.black54),
           ),
           const SizedBox(height: 10),
           SizedBox(
@@ -943,13 +1014,11 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
   }
 
   Widget _buildRoom() {
-    final waiting = _participants
-        .where((p) => p['handRaised'] == true)
-        .toList();
+    final waiting =
+        _participants.where((p) => p['handRaised'] == true).toList();
 
-    final others = _participants
-        .where((p) => p['handRaised'] != true)
-        .toList();
+    final others =
+        _participants.where((p) => p['handRaised'] != true).toList();
 
     return Column(
       children: [
@@ -1007,6 +1076,14 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
           child: ListView(
             padding: const EdgeInsets.all(12),
             children: [
+              if (!_isHost && !_hostPresent)
+                const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text(
+                    'Waiting for the host. Enjoy the worship music.',
+                    style: TextStyle(color: Colors.black54),
+                  ),
+                ),
               if (waiting.isNotEmpty) ...[
                 const Padding(
                   padding: EdgeInsets.symmetric(vertical: 6, horizontal: 4),
@@ -1030,7 +1107,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
                     horizontal: 4,
                   ),
                   child: Text(
-                    'In the room (${others.length + 1})',
+                    'In the room (${_participants.length + 1})',
                     style: const TextStyle(
                       color: _blue,
                       fontWeight: FontWeight.bold,
@@ -1041,14 +1118,6 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
                 for (final p in others)
                   _participantTile(p, handRaised: false),
               ],
-              if (_participants.isEmpty && !_isHost)
-                const Padding(
-                  padding: EdgeInsets.all(16),
-                  child: Text(
-                    'You are the only one here so far. The host will appear soon.',
-                    style: TextStyle(color: Colors.black54),
-                  ),
-                ),
             ],
           ),
         ),
@@ -1073,9 +1142,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
         color: Colors.white,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: handRaised
-              ? _gold
-              : Colors.black.withValues(alpha: 0.05),
+          color: handRaised ? _gold : Colors.black.withValues(alpha: 0.05),
         ),
       ),
       child: Row(
@@ -1227,10 +1294,7 @@ class _RadioRoomsPageState extends State<RadioRoomsPage> {
             const SizedBox(height: 5),
             Text(
               label,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 10,
-              ),
+              style: const TextStyle(color: Colors.white, fontSize: 10),
             ),
           ],
         ),
