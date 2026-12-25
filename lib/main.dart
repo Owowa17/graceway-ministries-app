@@ -505,7 +505,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   // ============================================================
-  // APPS SCRIPT POST
+  // APPS SCRIPT POST (streak + video generation)
   // ============================================================
 
   Future<Map<String, dynamic>> _postToScript(
@@ -618,59 +618,68 @@ class _HomePageState extends State<HomePage> {
   }
 
   // ============================================================
-  // DEVOTIONAL RESPONSE PARSER (flexible)
+  // STRICT DEVOTIONAL VALIDATION
+  // Rejects Apps Script error responses and poisoned cache.
   // ============================================================
+
+  bool _isValidDevotional(Map<String, dynamic>? decoded) {
+    if (decoded == null) return false;
+
+    final status = decoded['status']?.toString().toLowerCase();
+    if (status != null && status != 'success') return false;
+
+    if (decoded['found'] == false) return false;
+
+    final title = (decoded['title'] ?? '').toString().trim();
+    final message = (decoded['message'] ?? '').toString().trim();
+    final verse = (decoded['verse'] ?? '').toString().trim();
+
+    final lowerMessage = message.toLowerCase();
+    if (lowerMessage.contains('unknown request type') ||
+        lowerMessage.contains('invalid action') ||
+        lowerMessage.contains('script function not found')) {
+      return false;
+    }
+
+    // Must contain real devotional content.
+    return title.isNotEmpty && (message.isNotEmpty || verse.isNotEmpty);
+  }
 
   Map<String, dynamic>? _tryParseDevotional(String rawBody) {
     final body = rawBody.trim();
+    if (!body.startsWith('{')) return null;
 
-    if (!body.startsWith('{')) {
-      return null;
-    }
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is! Map<String, dynamic>) return null;
 
-    final decoded = jsonDecode(body);
-
-    if (decoded is! Map<String, dynamic>) {
-      return null;
-    }
-
-    final hasContent =
-        decoded['message'] != null ||
-        decoded['verse'] != null ||
-        decoded['title'] != null;
-
-    if (decoded['status'] == 'success' || hasContent) {
+      if (!_isValidDevotional(decoded)) {
+        debugPrint('Devotional rejected by validator: $body');
+        return null;
+      }
       return decoded;
+    } catch (e) {
+      debugPrint('Devotional JSON parse error: $e');
+      return null;
     }
-
-    return null;
   }
+
+  // ============================================================
+  // DAILY DEVOTIONAL REQUEST (GET ONLY)
+  // ============================================================
 
   Future<http.Response?> _requestDevotional({
     required http.Client client,
     required DateTime deadline,
-    required bool usePost,
   }) async {
-    final uri = usePost
-        ? Uri.parse(kScriptUrl)
-        : Uri.parse(kScriptUrl).replace(
-            queryParameters: {'action': 'get_devotional'},
-          );
+    final uri = Uri.parse(kScriptUrl).replace(
+      queryParameters: {'action': 'get_devotional'},
+    );
 
-    final request = usePost
-        ? http.Request('POST', uri)
-        : http.Request('GET', uri);
-
+    final request = http.Request('GET', uri);
     request.followRedirects = false;
     request.headers['Accept'] = 'application/json';
     request.headers['User-Agent'] = _userAgent;
-
-    if (usePost) {
-      request.bodyFields = {
-        'type': 'get_devotional',
-        'action': 'get_devotional',
-      };
-    }
 
     final remaining = deadline.difference(DateTime.now());
     final perAttempt = remaining < _devotionalPerAttempt
@@ -717,8 +726,6 @@ class _HomePageState extends State<HomePage> {
     final client = http.Client();
 
     try {
-      final strategies = <bool>[true, false];
-
       for (var attempt = 1;
           attempt <= 3 && loaded == null;
           attempt++) {
@@ -727,26 +734,22 @@ class _HomePageState extends State<HomePage> {
           break;
         }
 
-        final usePost = strategies[(attempt - 1) % strategies.length];
-
         try {
-          debugPrint(
-            'Devotional attempt $attempt (${usePost ? 'POST' : 'GET'})',
-          );
+          debugPrint('Daily Grace devotional GET attempt $attempt');
 
           final response = await _requestDevotional(
             client: client,
             deadline: deadline,
-            usePost: usePost,
           );
 
           if (response == null) {
-            debugPrint('Devotional: no response (deadline).');
+            debugPrint('Daily Grace: request deadline reached.');
           } else if (response.statusCode == 200) {
             final parsed = _tryParseDevotional(response.body);
 
             if (parsed != null) {
               loaded = parsed;
+              debugPrint('Daily Grace devotional loaded successfully.');
               break;
             }
 
@@ -827,13 +830,17 @@ class _HomePageState extends State<HomePage> {
 
       final decoded = jsonDecode(cached);
 
-      if (decoded is Map<String, dynamic> &&
-          (decoded['status'] == 'success' || decoded['message'] != null)) {
+      if (decoded is Map<String, dynamic> && _isValidDevotional(decoded)) {
         return decoded;
       }
-    } catch (_) {}
 
-    return null;
+      // Discard poisoned cache (e.g. "Unknown request type: get_devotional").
+      debugPrint('Discarding invalid cached devotional.');
+      await prefs.remove(_devotionalCacheKey);
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
   Map<String, dynamic> _fallbackDevotional() {
