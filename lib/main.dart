@@ -18,6 +18,7 @@ import 'reading_plan.dart';
 import 'find_help.dart';
 import 'media_library.dart';
 import 'mini_player.dart';
+import 'grace_play.dart';
 
 // ============================================================
 // CONFIG
@@ -81,14 +82,11 @@ Future<http.Response> _sendAndFollowRedirects({
 }) async {
   initial.followRedirects = false;
 
-  final now = DateTime.now();
-  final requestDeadline = now.add(timeout);
+  final requestDeadline = DateTime.now().add(timeout);
 
   final effectiveDeadline = deadline == null
       ? requestDeadline
-      : (deadline.isBefore(requestDeadline)
-          ? deadline
-          : requestDeadline);
+      : (deadline.isBefore(requestDeadline) ? deadline : requestDeadline);
 
   Duration remaining() {
     final duration = effectiveDeadline.difference(DateTime.now());
@@ -114,7 +112,6 @@ Future<http.Response> _sendAndFollowRedirects({
   }
 
   final streamed = await client.send(initial).timeout(firstRemaining);
-
   final status = streamed.statusCode;
 
   if (status == 301 || status == 302 || status == 303) {
@@ -132,9 +129,8 @@ Future<http.Response> _sendAndFollowRedirects({
       throw TimeoutException('Redirect request timed out.');
     }
 
-    final resolvedUrl = initial.url.resolve(location);
-
-    final followRequest = http.Request('GET', resolvedUrl);
+    final followRequest =
+        http.Request('GET', initial.url.resolve(location));
     followRequest.followRedirects = false;
     followRequest.headers['Accept'] = 'application/json';
 
@@ -168,7 +164,6 @@ Future<http.Response> _sendAndFollowRedirects({
 Future<String> _getOrCreateDeviceId() async {
   try {
     final prefs = await SharedPreferences.getInstance();
-
     final existing = prefs.getString(_deviceIdKey);
 
     if (existing != null && existing.isNotEmpty) {
@@ -176,15 +171,9 @@ Future<String> _getOrCreateDeviceId() async {
     }
 
     final rng = Random.secure();
-
-    final bytes = List<int>.generate(
-      12,
-      (_) => rng.nextInt(256),
-    );
-
+    final bytes = List<int>.generate(12, (_) => rng.nextInt(256));
     final hex =
         bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-
     final id = 'viewer-$hex@graceway.com';
 
     await prefs.setString(_deviceIdKey, id);
@@ -236,11 +225,7 @@ class LogoImage extends StatelessWidget {
   final double height;
   final String file;
 
-  const LogoImage({
-    super.key,
-    this.height = 120,
-    this.file = 'icon.png',
-  });
+  const LogoImage({super.key, this.height = 120, this.file = 'icon.png'});
 
   @override
   Widget build(BuildContext context) {
@@ -305,18 +290,13 @@ class _SplashScreenState extends State<SplashScreen> {
   void initState() {
     super.initState();
 
-    _timer = Timer(
-      const Duration(seconds: 2),
-      () {
-        if (!mounted) return;
+    _timer = Timer(const Duration(seconds: 2), () {
+      if (!mounted) return;
 
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute(
-            builder: (_) => const HomeShell(),
-          ),
-        );
-      },
-    );
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => const HomeShell()),
+      );
+    });
   }
 
   @override
@@ -329,9 +309,7 @@ class _SplashScreenState extends State<SplashScreen> {
   Widget build(BuildContext context) {
     return const Scaffold(
       backgroundColor: Colors.white,
-      body: Center(
-        child: LogoImage(height: 220),
-      ),
+      body: Center(child: LogoImage(height: 220)),
     );
   }
 }
@@ -383,9 +361,7 @@ class _HomeShellState extends State<HomeShell> {
 
   void _navigate(Widget page) {
     Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => page,
-      ),
+      MaterialPageRoute(builder: (_) => page),
     );
   }
 
@@ -401,10 +377,7 @@ class _HomeShellState extends State<HomeShell> {
         actions: [
           if (_index != 0)
             IconButton(
-              icon: const Icon(
-                Icons.mic_none_rounded,
-                size: 22,
-              ),
+              icon: const Icon(Icons.mic_none_rounded, size: 22),
               tooltip: 'Graceway Radio — Open Line',
               onPressed: _openRadioRooms,
               visualDensity: VisualDensity.compact,
@@ -426,16 +399,13 @@ class _HomeShellState extends State<HomeShell> {
           Expanded(
             child: IndexedStack(
               index: _index,
-              children: List.generate(
-                3,
-                (index) {
-                  if (index == _index) {
-                    return _pageFor(index);
-                  }
+              children: List.generate(3, (index) {
+                if (index == _index) {
+                  return _pageFor(index);
+                }
 
-                  return _pages[index] ?? const SizedBox.shrink();
-                },
-              ),
+                return _pages[index] ?? const SizedBox.shrink();
+              }),
             ),
           ),
           const MiniPlayer(),
@@ -515,10 +485,7 @@ class _HomePageState extends State<HomePage> {
     final client = http.Client();
 
     try {
-      final request = http.Request(
-        'POST',
-        Uri.parse(kScriptUrl),
-      );
+      final request = http.Request('POST', Uri.parse(kScriptUrl));
 
       request.headers['Accept'] = 'application/json';
       request.headers['User-Agent'] = _userAgent;
@@ -533,9 +500,7 @@ class _HomePageState extends State<HomePage> {
       );
 
       if (response.statusCode != 200) {
-        throw Exception(
-          'Server HTTP ${response.statusCode}',
-        );
+        throw Exception('Server HTTP ${response.statusCode}');
       }
 
       final decoded = jsonDecode(response.body);
@@ -572,10 +537,7 @@ class _HomePageState extends State<HomePage> {
 
         try {
           final data = await _postToScript(
-            {
-              'type': 'check_streak',
-              'email': deviceId,
-            },
+            {'type': 'check_streak', 'email': deviceId},
             totalBudget: remaining,
           );
 
@@ -726,9 +688,7 @@ class _HomePageState extends State<HomePage> {
     final client = http.Client();
 
     try {
-      for (var attempt = 1;
-          attempt <= 3 && loaded == null;
-          attempt++) {
+      for (var attempt = 1; attempt <= 3 && loaded == null; attempt++) {
         if (deadline.difference(DateTime.now()) <= Duration.zero) {
           debugPrint('Devotional deadline exceeded.');
           break;
@@ -789,7 +749,6 @@ class _HomePageState extends State<HomePage> {
       if (!mounted) return;
 
       _applyDevotional(loaded);
-
       return;
     }
 
@@ -799,29 +758,19 @@ class _HomePageState extends State<HomePage> {
 
     if (!mounted) return;
 
-    if (cached != null) {
-      _applyDevotional(cached);
-      return;
-    }
-
-    _applyDevotional(_fallbackDevotional());
+    _applyDevotional(cached ?? _fallbackDevotional());
   }
 
   Future<void> _cacheDevotional(Map<String, dynamic> data) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-
-      await prefs.setString(
-        _devotionalCacheKey,
-        jsonEncode(data),
-      );
+      await prefs.setString(_devotionalCacheKey, jsonEncode(data));
     } catch (_) {}
   }
 
   Future<Map<String, dynamic>?> _readCachedDevotional() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-
       final cached = prefs.getString(_devotionalCacheKey);
 
       if (cached == null || cached.isEmpty) {
@@ -834,7 +783,7 @@ class _HomePageState extends State<HomePage> {
         return decoded;
       }
 
-      // Discard poisoned cache (e.g. "Unknown request type: get_devotional").
+      // Discard poisoned cache.
       debugPrint('Discarding invalid cached devotional.');
       await prefs.remove(_devotionalCacheKey);
       return null;
@@ -888,11 +837,7 @@ class _HomePageState extends State<HomePage> {
 
     try {
       final data = await _postToScript(
-        {
-          'type': 'generate_video',
-          'title': _title,
-          'text': videoText,
-        },
+        {'type': 'generate_video', 'title': _title, 'text': videoText},
         totalBudget: _videoGenTotalBudget,
       );
 
@@ -901,10 +846,7 @@ class _HomePageState extends State<HomePage> {
       if (data['status'] == 'success') {
         say(context, 'Video queued! The bot will process it shortly.');
       } else {
-        say(
-          context,
-          'Server error: ${data['message'] ?? 'Unknown error'}',
-        );
+        say(context, 'Server error: ${data['message'] ?? 'Unknown error'}');
       }
     } catch (e) {
       debugPrint('Video generation error: $e');
@@ -954,10 +896,7 @@ class _HomePageState extends State<HomePage> {
       }
     } catch (_) {}
 
-    await _copyAndConfirm(
-      textToShare,
-      'Devotional copied to clipboard.',
-    );
+    await _copyAndConfirm(textToShare, 'Devotional copied to clipboard.');
   }
 
   Future<void> _shareApp() async {
@@ -984,33 +923,15 @@ class _HomePageState extends State<HomePage> {
   // NAVIGATION
   // ============================================================
 
-  void _openReadingPlan() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const ReadingPlanPage()),
-    );
+  void _open(Widget page) {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => page));
   }
 
-  void _openFindHelp() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const FindHelpPage()),
-    );
-  }
-
-  void _openRadioRooms() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const RadioRoomsPage()),
-    );
-  }
-
-  void _openMediaLibrary() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const MediaLibraryPage()),
-    );
-  }
+  void _openReadingPlan() => _open(const ReadingPlanPage());
+  void _openFindHelp() => _open(const FindHelpPage());
+  void _openRadioRooms() => _open(const RadioRoomsPage());
+  void _openMediaLibrary() => _open(const MediaLibraryPage());
+  void _openGracePlay() => _open(const GracePlayPage());
 
   // ============================================================
   // STREAK COPY
@@ -1067,14 +988,14 @@ class _HomePageState extends State<HomePage> {
                 top: Radius.circular(16),
               ),
             ),
-            child: Row(
+            child: const Row(
               children: [
-                const PastorAvatar(radius: 28),
-                const SizedBox(width: 14),
+                PastorAvatar(radius: 28),
+                SizedBox(width: 14),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
-                    children: const [
+                    children: [
                       Text(
                         'Michael Owowa',
                         style: TextStyle(
@@ -1106,7 +1027,6 @@ class _HomePageState extends State<HomePage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Clean devotional title
                 Text(
                   _title,
                   style: const TextStyle(
@@ -1191,12 +1111,13 @@ class _HomePageState extends State<HomePage> {
 
                   const Divider(height: 32),
 
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  // Wrap avoids overflow on narrow phones.
+                  Wrap(
+                    alignment: WrapAlignment.spaceEvenly,
+                    spacing: 8,
                     children: [
                       TextButton.icon(
-                        onPressed:
-                            _generatingVideo ? null : _generateShort,
+                        onPressed: _generatingVideo ? null : _generateShort,
                         icon: _generatingVideo
                             ? const SizedBox(
                                 width: 16,
@@ -1220,10 +1141,7 @@ class _HomePageState extends State<HomePage> {
                       ),
                       TextButton.icon(
                         onPressed: _shareDevotional,
-                        icon: const Icon(
-                          Icons.share_outlined,
-                          color: kBlue,
-                        ),
+                        icon: const Icon(Icons.share_outlined, color: kBlue),
                         label: const Text(
                           'Share on WhatsApp',
                           style: TextStyle(
@@ -1244,6 +1162,103 @@ class _HomePageState extends State<HomePage> {
   }
 
   // ============================================================
+  // FEATURE CARD (Relationship Series and Open Line)
+  // ============================================================
+
+  Widget _featureCard({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required IconData buttonIcon,
+    required String buttonLabel,
+    required VoidCallback onTap,
+    String? body,
+  }) {
+    return Card(
+      elevation: 3,
+      margin: const EdgeInsets.only(bottom: 20),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: kGold.withValues(alpha: 0.55)),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 25,
+                    backgroundColor: kBlue,
+                    child: Icon(icon, color: kGold, size: 28),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          style: const TextStyle(
+                            color: kBlue,
+                            fontSize: 17,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          subtitle,
+                          style: const TextStyle(
+                            color: Colors.black54,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(
+                    Icons.arrow_forward_ios,
+                    color: kGold,
+                    size: 17,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              if (body != null) ...[
+                Text(
+                  body,
+                  style: const TextStyle(
+                    height: 1.5,
+                    color: Colors.black87,
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: onTap,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: kBlue,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                  ),
+                  icon: Icon(buttonIcon),
+                  label: Text(buttonLabel),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ============================================================
   // HOME UI
   // ============================================================
 
@@ -1252,10 +1267,7 @@ class _HomePageState extends State<HomePage> {
     return SafeArea(
       child: RefreshIndicator(
         onRefresh: () async {
-          await Future.wait([
-            _fetchDevotional(),
-            _checkStreak(),
-          ]);
+          await Future.wait([_fetchDevotional(), _checkStreak()]);
         },
         color: kBlue,
         child: ListView(
@@ -1269,10 +1281,7 @@ class _HomePageState extends State<HomePage> {
               margin: const EdgeInsets.only(bottom: 20),
               decoration: BoxDecoration(
                 gradient: LinearGradient(
-                  colors: [
-                    Colors.orange.shade700,
-                    Colors.orange.shade900,
-                  ],
+                  colors: [Colors.orange.shade700, Colors.orange.shade900],
                 ),
                 borderRadius: BorderRadius.circular(16),
                 boxShadow: [
@@ -1327,188 +1336,44 @@ class _HomePageState extends State<HomePage> {
 
             // ---------------- MINISTRY LOGO ----------------
 
-            const Center(
-              child: LogoImage(height: 80),
-            ),
+            const Center(child: LogoImage(height: 80)),
 
             const SizedBox(height: 20),
 
-            // ---------------- MEDIA LIBRARY CARD ----------------
+            // ---------------- RELATIONSHIP SERIES CARD ----------------
 
-            Card(
-              elevation: 3,
-              margin: const EdgeInsets.only(bottom: 20),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18),
-                side: BorderSide(
-                  color: kGold.withValues(alpha: 0.55),
-                ),
-              ),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(18),
-                onTap: _openMediaLibrary,
-                child: Padding(
-                  padding: const EdgeInsets.all(18),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const CircleAvatar(
-                            radius: 25,
-                            backgroundColor: kBlue,
-                            child: Icon(
-                              Icons.library_music_outlined,
-                              color: kGold,
-                              size: 28,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          const Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Sermons & Worship Media',
-                                  style: TextStyle(
-                                    color: kBlue,
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                SizedBox(height: 3),
-                                Text(
-                                  'Play worship tracks, sermons & watch videos',
-                                  style: TextStyle(
-                                    color: Colors.black54,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const Icon(
-                            Icons.arrow_forward_ios,
-                            color: kGold,
-                            size: 17,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          onPressed: _openMediaLibrary,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: kBlue,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(
-                              vertical: 13,
-                            ),
-                          ),
-                          icon: const Icon(
-                            Icons.play_circle_outline,
-                          ),
-                          label: const Text('Open Media Library'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+            _featureCard(
+              icon: Icons.favorite_outline,
+              title: 'Relationship Series',
+              subtitle: 'Messages on love, marriage and family',
+              buttonIcon: Icons.play_circle_outline,
+              buttonLabel: 'Open Relationship Series',
+              onTap: _openMediaLibrary,
+            ),
+
+            // ---------------- GRACE PLAY CARD ----------------
+
+            _featureCard(
+              icon: Icons.headphones,
+              title: 'Grace Play',
+              subtitle: 'Listen to Daily Grace anywhere',
+              buttonIcon: Icons.play_arrow_rounded,
+              buttonLabel: 'Play Today’s Devotional',
+              onTap: _openGracePlay,
             ),
 
             // ---------------- GRACEWAY RADIO CARD ----------------
 
-            Card(
-              elevation: 3,
-              margin: const EdgeInsets.only(bottom: 20),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18),
-                side: BorderSide(
-                  color: kGold.withValues(alpha: 0.55),
-                ),
-              ),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(18),
-                onTap: _openRadioRooms,
-                child: Padding(
-                  padding: const EdgeInsets.all(18),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const CircleAvatar(
-                            radius: 25,
-                            backgroundColor: kBlue,
-                            child: Icon(
-                              Icons.mic_none_rounded,
-                              color: kGold,
-                              size: 28,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          const Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Graceway Radio — Open Line',
-                                  style: TextStyle(
-                                    color: kBlue,
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                SizedBox(height: 3),
-                                Text(
-                                  'Audio-only live prayer & fellowship.',
-                                  style: TextStyle(
-                                    color: Colors.black54,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const Icon(
-                            Icons.arrow_forward_ios,
-                            color: kGold,
-                            size: 17,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
-                      const Text(
-                        'Start or join a live audio room for morning '
-                        'prayer, Bible study, or fellowship. The host '
-                        'speaks; listeners raise a hand to ask to speak.',
-                        style: TextStyle(
-                          height: 1.5,
-                          color: Colors.black87,
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          onPressed: _openRadioRooms,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: kBlue,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(
-                              vertical: 13,
-                            ),
-                          ),
-                          icon: const Icon(Icons.radio_rounded),
-                          label: const Text('Open Graceway Radio'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+            _featureCard(
+              icon: Icons.mic_none_rounded,
+              title: 'Graceway Radio — Open Line',
+              subtitle: 'Audio-only live prayer & fellowship.',
+              body: 'Start or join a live audio room for morning '
+                  'prayer, Bible study, or fellowship. The host '
+                  'speaks; listeners raise a hand to ask to speak.',
+              buttonIcon: Icons.radio_rounded,
+              buttonLabel: 'Open Graceway Radio',
+              onTap: _openRadioRooms,
             ),
 
             // ---------------- FIND HELP CARD ----------------
@@ -1541,15 +1406,12 @@ class _HomePageState extends State<HomePage> {
                   'phone repairers, carpenters, painters and cleaners '
                   'in Ikorodu, Apapa, Ikoyi, Lekki and Ajah.',
                 ),
-                trailing: const Icon(
-                  Icons.arrow_forward_ios,
-                  size: 16,
-                ),
+                trailing: const Icon(Icons.arrow_forward_ios, size: 16),
                 onTap: _openFindHelp,
               ),
             ),
 
-            // ---------------- DAILY GRACE DEVOTIONAL (WITH PROFILE) ----------------
+            // ---------------- DAILY GRACE DEVOTIONAL ----------------
 
             _buildDevotionalSection(),
 
@@ -1580,13 +1442,8 @@ class _HomePageState extends State<HomePage> {
                     color: kBlue,
                   ),
                 ),
-                subtitle: const Text(
-                  'Share the Graceway app on WhatsApp',
-                ),
-                trailing: const Icon(
-                  Icons.arrow_forward_ios,
-                  size: 16,
-                ),
+                subtitle: const Text('Share the Graceway app on WhatsApp'),
+                trailing: const Icon(Icons.arrow_forward_ios, size: 16),
                 onTap: _shareApp,
               ),
             ),
@@ -1610,9 +1467,7 @@ class GivePage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: kBg,
-      appBar: AppBar(
-        title: const Text('Give with a Cheerful Heart'),
-      ),
+      appBar: AppBar(title: const Text('Give with a Cheerful Heart')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -1635,18 +1490,14 @@ class GivePage extends StatelessWidget {
                 const SizedBox(height: 8),
                 const Text(
                   'Account Number: 6011920596',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                  ),
+                  style: TextStyle(fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 10),
                 OutlinedButton.icon(
                   onPressed: () async {
                     try {
                       await Clipboard.setData(
-                        const ClipboardData(
-                          text: accNumber,
-                        ),
+                        const ClipboardData(text: accNumber),
                       );
 
                       if (!context.mounted) return;
@@ -1668,10 +1519,7 @@ class GivePage extends StatelessWidget {
                       );
                     }
                   },
-                  icon: const Icon(
-                    Icons.copy,
-                    size: 18,
-                  ),
+                  icon: const Icon(Icons.copy, size: 18),
                   label: const Text('Copy account number'),
                 ),
               ],
