@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 
@@ -12,21 +11,9 @@ import 'video_media_page.dart';
 
 // ============================================================
 // GRACEWAY & HEALING MINISTRIES
-// MEDIA LIBRARY
+// RELATIONSHIP SERIES (media library)
 //
-// API: graceway-live-api
-// Storage: Cloudflare R2
-//
-// Features:
-// - Remote media catalog
-// - Audio playback
-// - Video playback
-// - Background audio through AudioPlayerService
-// - Search and media filters
-// - Play all audio
-// - Pull-to-refresh
-// - Automatic R2 fallback catalog
-// - No hardcoded Test Secret
+// API: graceway-live-api  |  Storage: Cloudflare R2
 // ============================================================
 
 class MediaLibraryPage extends StatefulWidget {
@@ -37,10 +24,6 @@ class MediaLibraryPage extends StatefulWidget {
 }
 
 class _MediaLibraryPageState extends State<MediaLibraryPage> {
-  // ==========================================================
-  // API CONFIGURATION
-  // ==========================================================
-
   static const String _worker =
       'https://graceway-live-api.gracewayandhealingministries.workers.dev';
 
@@ -51,106 +34,41 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
 
   static const Duration _requestTimeout = Duration(seconds: 20);
 
-  // ==========================================================
-  // STATE
-  // ==========================================================
-
-  final TextEditingController _searchController =
-      TextEditingController();
+  final TextEditingController _searchController = TextEditingController();
 
   bool _loading = true;
   bool _usingFallback = false;
-
   String? _error;
-
   String _filter = 'all';
 
   List<Map<String, dynamic>> _allItems = [];
-
   List<Map<String, dynamic>> _visibleItems = [];
 
   // ==========================================================
   // BUILT-IN R2 FALLBACK CATALOG
+  // Replace these with your relationship messages when ready.
   // ==========================================================
+
+  static Map<String, dynamic> _track(String file, String title) => {
+        'id': file,
+        'type': 'audio',
+        'title': title,
+        'speaker': 'Graceway Worship',
+        'date': '2026-12-20',
+        'album': 'Worship',
+        'url': '$_r2Base/$file.mp3',
+      };
 
   static final List<Map<String, dynamic>> _fallbackCatalog = [
-    {
-      'id': 'gracewayradio',
-      'type': 'audio',
-      'title': 'Graceway Radio Theme',
-      'speaker': 'Graceway Worship',
-      'date': '2026-12-20',
-      'album': 'Worship',
-      'url': '$_r2Base/gracewayradio.mp3',
-    },
-    {
-      'id': 'breathagain',
-      'type': 'audio',
-      'title': 'Breathe Again',
-      'speaker': 'Graceway Worship',
-      'date': '2026-12-20',
-      'album': 'Worship',
-      'url': '$_r2Base/breathagain.mp3',
-    },
-    {
-      'id': 'findinthedark',
-      'type': 'audio',
-      'title': 'Find in the Dark',
-      'speaker': 'Graceway Worship',
-      'date': '2026-12-20',
-      'album': 'Worship',
-      'url': '$_r2Base/findinthedark.mp3',
-    },
-    {
-      'id': 'jehovahrapha',
-      'type': 'audio',
-      'title': 'Jehovah Rapha',
-      'speaker': 'Graceway Worship',
-      'date': '2026-12-20',
-      'album': 'Worship',
-      'url': '$_r2Base/jehovahrapha.mp3',
-    },
-    {
-      'id': 'mainmasterhealer',
-      'type': 'audio',
-      'title': 'Main Master Healer',
-      'speaker': 'Graceway Worship',
-      'date': '2026-12-20',
-      'album': 'Worship',
-      'url': '$_r2Base/mainmasterhealer.mp3',
-    },
-    {
-      'id': 'thereisstillhopeforyou',
-      'type': 'audio',
-      'title': 'There Is Still Hope For You',
-      'speaker': 'Graceway Worship',
-      'date': '2026-12-20',
-      'album': 'Worship',
-      'url': '$_r2Base/thereisstillhopeforyou.mp3',
-    },
-    {
-      'id': 'thetearsgodneverignored',
-      'type': 'audio',
-      'title': 'The Tears God Never Ignored',
-      'speaker': 'Graceway Worship',
-      'date': '2026-12-20',
-      'album': 'Worship',
-      'url': '$_r2Base/thetearsgodneverignored.mp3',
-    },
-    {
-      'id': 'unreservedpraise',
-      'type': 'audio',
-      'title': 'Unreserved Praise',
-      'speaker': 'Graceway Worship',
-      'date': '2026-12-20',
-      'album': 'Worship',
-      'url': '$_r2Base/unreservedpraise.mp3',
-    },
+    _track('gracewayradio', 'Graceway Radio Theme'),
+    _track('breathagain', 'Breathe Again'),
+    _track('findinthedark', 'Find in the Dark'),
+    _track('jehovahrapha', 'Jehovah Rapha'),
+    _track('mainmasterhealer', 'Main Master Healer'),
+    _track('thereisstillhopeforyou', 'There Is Still Hope For You'),
+    _track('thetearsgodneverignored', 'The Tears God Never Ignored'),
+    _track('unreservedpraise', 'Unreserved Praise'),
   ];
-
-  // ==========================================================
-  // INITIALIZATION
-  // ==========================================================
 
   @override
   void initState() {
@@ -169,12 +87,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
   // ==========================================================
 
   bool _validUrl(dynamic value) {
-    if (value == null) return false;
-
-    final raw = value.toString().trim();
-
-    if (raw.isEmpty) return false;
-
+    final raw = value?.toString().trim() ?? '';
     final uri = Uri.tryParse(raw);
 
     return uri != null &&
@@ -193,18 +106,14 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
     if (decoded is List) {
       rawItems = decoded;
     } else if (decoded is Map) {
-      rawItems = decoded['items'] ??
-          decoded['media'] ??
-          decoded['data'];
+      rawItems = decoded['items'] ?? decoded['media'] ?? decoded['data'];
 
       if (rawItems is Map) {
         rawItems = rawItems['items'];
       }
     }
 
-    if (rawItems is! List) {
-      return [];
-    }
+    if (rawItems is! List) return [];
 
     final result = <Map<String, dynamic>>[];
 
@@ -220,37 +129,19 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
 
       if (!_validUrl(url)) continue;
 
-      final type = _stringValue(
-        item['type'],
-        'audio',
-      ).toLowerCase();
+      final type = _stringValue(item['type'], 'audio').toLowerCase();
 
-      if (type != 'audio' && type != 'video') {
-        continue;
-      }
+      if (type != 'audio' && type != 'video') continue;
 
       item['url'] = url.toString().trim();
       item['type'] = type;
-
-      item['id'] = _stringValue(
-        item['id'],
-        item['url'],
-      );
-
-      item['title'] = _stringValue(
-        item['title'],
-        'Untitled',
-      );
-
+      item['id'] = _stringValue(item['id'], item['url']);
+      item['title'] = _stringValue(item['title'], 'Untitled');
       item['speaker'] = _stringValue(
         item['speaker'] ?? item['artist'],
-        'Graceway Worship',
+        'Graceway Ministries',
       );
-
-      item['album'] = _stringValue(
-        item['album'],
-        'Graceway Media',
-      );
+      item['album'] = _stringValue(item['album'], 'Graceway Media');
 
       result.add(item);
     }
@@ -273,53 +164,35 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
     List<Map<String, dynamic>> fetched = [];
 
     try {
-      final uri = Uri.parse(
-        '$_worker$_mediaEndpoint',
-      );
-
-      final response = await http
-          .get(
-            uri,
-            headers: const {
-              'Accept': 'application/json',
-              'Cache-Control': 'no-cache',
-            },
-          )
-          .timeout(_requestTimeout);
+      final response = await http.get(
+        Uri.parse('$_worker$_mediaEndpoint'),
+        headers: const {
+          'Accept': 'application/json',
+          'Cache-Control': 'no-cache',
+        },
+      ).timeout(_requestTimeout);
 
       if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body);
-        fetched = _parseMedia(decoded);
-
-        if (fetched.isEmpty) {
-          _error = 'The media API returned no valid media items.';
-        }
+        // An empty list is not an error: the built-in list is shown.
+        fetched = _parseMedia(jsonDecode(response.body));
       } else {
-        _error =
-            'Media server returned HTTP ${response.statusCode}.';
+        _error = 'Media server returned HTTP ${response.statusCode}.';
       }
     } on TimeoutException {
-      _error = 'Media server timed out. Using offline catalog.';
+      _error = 'Media server timed out. Showing the built-in list.';
     } on FormatException {
-      _error = 'Invalid media server response. Using offline catalog.';
+      _error = 'Invalid media server response. Showing the built-in list.';
     } catch (e) {
       debugPrint('Graceway media API error: $e');
-      _error = 'Unable to reach media server. Using offline catalog.';
+      _error = 'Unable to reach media server. Showing the built-in list.';
     }
 
     if (!mounted) return;
 
-    _usingFallback = fetched.isEmpty;
-
-    _allItems = fetched.isNotEmpty
-        ? fetched
-        : List<Map<String, dynamic>>.from(
-            _fallbackCatalog,
-          );
-
-    _applyFilter();
-
     setState(() {
+      _usingFallback = fetched.isEmpty;
+      _allItems = fetched.isNotEmpty ? fetched : [..._fallbackCatalog];
+      _applyFilter();
       _loading = false;
     });
   }
@@ -332,229 +205,113 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
     final query = _searchController.text.trim().toLowerCase();
 
     _visibleItems = _allItems.where((item) {
-      final type = _stringValue(
-        item['type'],
-        'audio',
-      ).toLowerCase();
+      final type = _stringValue(item['type'], 'audio').toLowerCase();
 
-      if (_filter != 'all' && type != _filter) {
-        return false;
-      }
+      if (_filter != 'all' && type != _filter) return false;
 
       if (query.isEmpty) return true;
 
-      final title = _stringValue(
-        item['title'],
-        '',
-      ).toLowerCase();
-
-      final speaker = _stringValue(
-        item['speaker'],
-        '',
-      ).toLowerCase();
-
-      final album = _stringValue(
-        item['album'],
-        '',
-      ).toLowerCase();
-
-      return title.contains(query) ||
-          speaker.contains(query) ||
-          album.contains(query);
+      return ['title', 'speaker', 'album'].any(
+        (key) => _stringValue(item[key], '').toLowerCase().contains(query),
+      );
     }).toList();
   }
 
   // ==========================================================
-  // AUDIO ITEM CONVERSION
+  // PLAYBACK
   // ==========================================================
 
   List<AudioItem> _buildAudioItems() {
     return _allItems
-        .where((item) {
-          return item['type'] == 'audio' &&
-              _validUrl(item['url']);
-        })
+        .where((item) => item['type'] == 'audio' && _validUrl(item['url']))
         .map((item) {
-          final url = item['url'].toString();
+      final url = item['url'].toString();
 
-          return AudioItem(
-            id: _stringValue(item['id'], url),
-            title: _stringValue(
-              item['title'],
-              'Untitled',
-            ),
-            artist: _stringValue(
-              item['speaker'] ?? item['artist'],
-              'Graceway Worship',
-            ),
-            audioUrl: url,
-            artworkUrl: _validUrl(item['artwork'])
-                ? item['artwork'].toString()
-                : null,
-            album: _stringValue(
-              item['album'],
-              'Graceway Media',
-            ),
-          );
-        })
-        .toList();
+      return AudioItem(
+        id: _stringValue(item['id'], url),
+        title: _stringValue(item['title'], 'Untitled'),
+        artist: _stringValue(
+          item['speaker'] ?? item['artist'],
+          'Graceway Ministries',
+        ),
+        audioUrl: url,
+        artworkUrl: _validUrl(item['artwork'])
+            ? item['artwork'].toString()
+            : null,
+        album: _stringValue(item['album'], 'Graceway Media'),
+      );
+    }).toList();
   }
 
-  // ==========================================================
-  // OPEN SELECTED MEDIA
-  // ==========================================================
+  // playList() only finishes when playback pauses or ends, so do not
+  // wait for it before opening the player screen.
+  Future<void> _playAndOpen(List<AudioItem> items, int index) async {
+    unawaited(
+      AudioPlayerService.instance
+          .playList(items, startIndex: index)
+          .catchError((Object e) {
+        if (mounted) say(context, 'Could not play audio: $e', error: true);
+      }),
+    );
 
-  Future<void> _openItem(
-    Map<String, dynamic> item,
-  ) async {
-    final type = _stringValue(
-      item['type'],
-      'audio',
-    ).toLowerCase();
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AudioPlayerPage(item: items[index]),
+      ),
+    );
+  }
 
+  Future<void> _openItem(Map<String, dynamic> item) async {
     final url = item['url']?.toString() ?? '';
 
     if (!_validUrl(url)) {
-      if (mounted) {
-        say(
-          context,
-          'Media link is missing or invalid.',
-          error: true,
-        );
-      }
+      say(context, 'Media link is missing or invalid.', error: true);
       return;
     }
 
-    // VIDEO
-    if (type == 'video') {
-      if (!mounted) return;
-
+    if (_stringValue(item['type'], 'audio').toLowerCase() == 'video') {
       await Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => VideoMediaPage(
-            title: _stringValue(
-              item['title'],
-              'Graceway Video',
-            ),
+            title: _stringValue(item['title'], 'Graceway Video'),
             videoUrl: url,
           ),
         ),
       );
-
       return;
     }
 
-    // AUDIO
-    final audioItems = _buildAudioItems();
+    final items = _buildAudioItems();
 
-    if (audioItems.isEmpty) {
-      if (mounted) {
-        say(
-          context,
-          'No audio tracks available.',
-          error: true,
-        );
-      }
+    if (items.isEmpty) {
+      say(context, 'No audio tracks available.', error: true);
       return;
     }
 
-    final targetId = _stringValue(
-      item['id'],
-      url,
-    );
+    final targetId = _stringValue(item['id'], url);
+    final index = items.indexWhere((audio) => audio.id == targetId);
 
-    final index = audioItems.indexWhere(
-      (audio) => audio.id == targetId,
-    );
-
-    try {
-      await AudioPlayerService.instance.playList(
-        audioItems,
-        startIndex: index < 0 ? 0 : index,
-      );
-
-      if (!mounted) return;
-
-      final current = AudioPlayerService.instance.current;
-
-      if (current == null) return;
-
-      await Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => AudioPlayerPage(
-            item: current,
-          ),
-        ),
-      );
-    } catch (e) {
-      if (mounted) {
-        say(
-          context,
-          'Could not play audio: $e',
-          error: true,
-        );
-      }
-    }
+    await _playAndOpen(items, index < 0 ? 0 : index);
   }
-
-  // ==========================================================
-  // PLAY ALL AUDIO
-  // ==========================================================
 
   Future<void> _playAllAudio() async {
-    final audioItems = _buildAudioItems();
+    final items = _buildAudioItems();
 
-    if (audioItems.isEmpty) {
-      say(
-        context,
-        'No audio tracks available.',
-        error: true,
-      );
+    if (items.isEmpty) {
+      say(context, 'No audio tracks available.', error: true);
       return;
     }
 
-    try {
-      await AudioPlayerService.instance.playList(
-        audioItems,
-        startIndex: 0,
-      );
-
-      if (!mounted) return;
-
-      final current = AudioPlayerService.instance.current;
-
-      if (current == null) return;
-
-      await Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => AudioPlayerPage(
-            item: current,
-          ),
-        ),
-      );
-    } catch (e) {
-      if (mounted) {
-        say(
-          context,
-          'Could not start playlist: $e',
-          error: true,
-        );
-      }
-    }
+    await _playAndOpen(items, 0);
   }
 
   // ==========================================================
-  // FILTER CHIP
+  // WIDGETS
   // ==========================================================
 
-  Widget _filterChip(
-    String value,
-    String label,
-    IconData icon,
-  ) {
+  Widget _filterChip(String value, String label, IconData icon) {
     final selected = _filter == value;
 
     return ChoiceChip(
@@ -572,9 +329,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
         fontWeight: FontWeight.w600,
         fontSize: 12,
       ),
-      side: BorderSide(
-        color: kBlue.withValues(alpha: 0.25),
-      ),
+      side: BorderSide(color: kBlue.withValues(alpha: 0.25)),
       onSelected: (_) {
         setState(() {
           _filter = value;
@@ -584,34 +339,13 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
     );
   }
 
-  // ==========================================================
-  // MEDIA TILE
-  // ==========================================================
-
-  Widget _mediaTile(
-    Map<String, dynamic> item,
-  ) {
+  Widget _mediaTile(Map<String, dynamic> item) {
     final isVideo = item['type'] == 'video';
 
-    final title = _stringValue(
-      item['title'],
-      'Untitled',
-    );
-
-    final speaker = _stringValue(
-      item['speaker'] ?? item['artist'],
-      'Graceway Worship',
-    );
-
-    final album = item['album']?.toString() ?? '';
-
-    final date = item['date']?.toString() ?? '';
-
-    final subtitleParts = <String>[
-      if (speaker.isNotEmpty) speaker,
-      if (album.isNotEmpty) album,
-      if (date.isNotEmpty) date,
-    ];
+    final subtitle = ['speaker', 'album', 'date']
+        .map((key) => _stringValue(item[key], ''))
+        .where((text) => text.isNotEmpty)
+        .join(' • ');
 
     return Card(
       elevation: 1.5,
@@ -625,18 +359,14 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
           vertical: 6,
         ),
         leading: CircleAvatar(
-          backgroundColor: isVideo
-              ? Colors.red.shade700
-              : kBlue,
+          backgroundColor: isVideo ? Colors.red.shade700 : kBlue,
           foregroundColor: kGold,
           child: Icon(
-            isVideo
-                ? Icons.videocam_rounded
-                : Icons.headphones_rounded,
+            isVideo ? Icons.videocam_rounded : Icons.headphones_rounded,
           ),
         ),
         title: Text(
-          title,
+          _stringValue(item['title'], 'Untitled'),
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(
@@ -645,18 +375,13 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
           ),
         ),
         subtitle: Text(
-          subtitleParts.join(' • '),
+          subtitle,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            fontSize: 12,
-            color: Colors.black54,
-          ),
+          style: const TextStyle(fontSize: 12, color: Colors.black54),
         ),
         trailing: Icon(
-          isVideo
-              ? Icons.play_circle_fill
-              : Icons.play_arrow_rounded,
+          isVideo ? Icons.play_circle_fill : Icons.play_arrow_rounded,
           color: kBlue,
           size: 30,
         ),
@@ -665,19 +390,9 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
     );
   }
 
-  // ==========================================================
-  // BADGE
-  // ==========================================================
-
-  Widget _badge(
-    IconData icon,
-    String text,
-  ) {
+  Widget _badge(IconData icon, String text) {
     return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: 9,
-        vertical: 5,
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(20),
@@ -685,11 +400,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            icon,
-            size: 13,
-            color: kGold,
-          ),
+          Icon(icon, size: 13, color: kGold),
           const SizedBox(width: 5),
           Text(
             text,
@@ -704,29 +415,14 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
     );
   }
 
-  // ==========================================================
-  // HEADER
-  // ==========================================================
-
-  Widget _headerCard(
-    int audioCount,
-    int videoCount,
-  ) {
+  Widget _headerCard(int audioCount, int videoCount) {
     return Container(
       width: double.infinity,
-      margin: const EdgeInsets.fromLTRB(
-        14,
-        14,
-        14,
-        8,
-      ),
+      margin: const EdgeInsets.fromLTRB(14, 14, 14, 8),
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [
-            kBlue,
-            Color(0xFF244E9D),
-          ],
+          colors: [kBlue, Color(0xFF244E9D)],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
@@ -744,15 +440,11 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
         children: [
           const Row(
             children: [
-              Icon(
-                Icons.library_music_outlined,
-                color: kGold,
-                size: 28,
-              ),
+              Icon(Icons.favorite_outline, color: kGold, size: 28),
               SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Graceway Media Library',
+                  'Relationship Series',
                   style: TextStyle(
                     color: Colors.white,
                     fontSize: 18,
@@ -764,7 +456,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
           ),
           const SizedBox(height: 6),
           const Text(
-            'Worship songs, sermons and teachings — streamed securely from Cloudflare R2.',
+            'Messages on love, marriage and family.',
             style: TextStyle(
               color: Colors.white70,
               fontSize: 12,
@@ -776,18 +468,12 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
             spacing: 8,
             runSpacing: 8,
             children: [
-              _badge(
-                Icons.headphones,
-                '$audioCount audio',
-              ),
+              _badge(Icons.headphones, '$audioCount audio'),
               if (videoCount > 0)
-                _badge(
-                  Icons.videocam,
-                  '$videoCount video',
-                ),
+                _badge(Icons.videocam, '$videoCount video'),
               _badge(
                 Icons.cloud_done_outlined,
-                _usingFallback ? 'R2 fallback' : 'Cloud library',
+                _usingFallback ? 'Built-in list' : 'Cloud library',
               ),
             ],
           ),
@@ -796,21 +482,13 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
     );
   }
 
-  // ==========================================================
-  // EMPTY STATE
-  // ==========================================================
-
   Widget _emptyState() {
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(24),
       children: const [
         SizedBox(height: 60),
-        Icon(
-          Icons.music_off_outlined,
-          size: 64,
-          color: kBlue,
-        ),
+        Icon(Icons.music_off_outlined, size: 64, color: kBlue),
         SizedBox(height: 12),
         Text(
           'No media found',
@@ -825,67 +503,46 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
         Text(
           'Pull down to refresh or try a different search.',
           textAlign: TextAlign.center,
-          style: TextStyle(
-            color: Colors.black54,
-          ),
+          style: TextStyle(color: Colors.black54),
         ),
       ],
     );
   }
 
-  // ==========================================================
-  // MAIN BUILD
-  // ==========================================================
-
   @override
   Widget build(BuildContext context) {
-    final audioCount = _allItems
-        .where((item) => item['type'] == 'audio')
-        .length;
-
-    final videoCount = _allItems
-        .where((item) => item['type'] == 'video')
-        .length;
+    final audioCount =
+        _allItems.where((item) => item['type'] == 'audio').length;
+    final videoCount =
+        _allItems.where((item) => item['type'] == 'video').length;
 
     return Scaffold(
       backgroundColor: kBg,
-
       appBar: AppBar(
         backgroundColor: kBlue,
         foregroundColor: Colors.white,
-        title: const Text(
-          'Sermons & Worship Media',
-        ),
+        title: const Text('Relationship Series'),
         actions: [
           if (audioCount > 0)
             IconButton(
               tooltip: 'Play all audio',
               onPressed: _loading ? null : _playAllAudio,
-              icon: const Icon(
-                Icons.playlist_play_rounded,
-              ),
+              icon: const Icon(Icons.playlist_play_rounded),
             ),
           IconButton(
             tooltip: 'Refresh',
             onPressed: _loading ? null : _load,
-            icon: const Icon(
-              Icons.refresh,
-            ),
+            icon: const Icon(Icons.refresh),
           ),
         ],
       ),
-
       body: SafeArea(
         child: Column(
           children: [
-            // HEADER
-            _headerCard(
-              audioCount,
-              videoCount,
-            ),
+            _headerCard(audioCount, videoCount),
 
-            // API FALLBACK NOTICE
-            if (_usingFallback && !_loading)
+            // Shown only when the server request actually failed.
+            if (_error != null && !_loading)
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 14,
@@ -901,8 +558,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        _error ??
-                            'Showing the built-in media catalog.',
+                        _error!,
                         style: const TextStyle(
                           fontSize: 11,
                           color: Colors.black54,
@@ -913,33 +569,18 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
                 ),
               ),
 
-            // SEARCH
             Padding(
-              padding: const EdgeInsets.fromLTRB(
-                14,
-                6,
-                14,
-                6,
-              ),
+              padding: const EdgeInsets.fromLTRB(14, 6, 14, 6),
               child: TextField(
                 controller: _searchController,
-                onChanged: (_) {
-                  setState(_applyFilter);
-                },
+                onChanged: (_) => setState(_applyFilter),
                 decoration: InputDecoration(
-                  hintText:
-                      'Search songs, speakers or albums…',
-                  prefixIcon: const Icon(
-                    Icons.search,
-                    color: kBlue,
-                  ),
+                  hintText: 'Search messages or speakers…',
+                  prefixIcon: const Icon(Icons.search, color: kBlue),
                   suffixIcon: _searchController.text.isEmpty
                       ? null
                       : IconButton(
-                          icon: const Icon(
-                            Icons.clear,
-                            size: 20,
-                          ),
+                          icon: const Icon(Icons.clear, size: 20),
                           onPressed: () {
                             _searchController.clear();
                             setState(_applyFilter);
@@ -947,9 +588,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
                         ),
                   filled: true,
                   fillColor: Colors.white,
-                  contentPadding: const EdgeInsets.symmetric(
-                    vertical: 12,
-                  ),
+                  contentPadding: const EdgeInsets.symmetric(vertical: 12),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(14),
                     borderSide: BorderSide.none,
@@ -958,46 +597,25 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
               ),
             ),
 
-            // FILTERS
             Padding(
-              padding: const EdgeInsets.fromLTRB(
-                14,
-                4,
-                14,
-                6,
-              ),
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
               child: Row(
                 children: [
-                  _filterChip(
-                    'all',
-                    'All',
-                    Icons.apps,
-                  ),
+                  _filterChip('all', 'All', Icons.apps),
                   const SizedBox(width: 8),
-                  _filterChip(
-                    'audio',
-                    'Audio',
-                    Icons.headphones,
-                  ),
+                  _filterChip('audio', 'Audio', Icons.headphones),
                   if (videoCount > 0) ...[
                     const SizedBox(width: 8),
-                    _filterChip(
-                      'video',
-                      'Video',
-                      Icons.videocam,
-                    ),
+                    _filterChip('video', 'Video', Icons.videocam),
                   ],
                 ],
               ),
             ),
 
-            // CONTENT
             Expanded(
               child: _loading
                   ? const Center(
-                      child: CircularProgressIndicator(
-                        color: kGold,
-                      ),
+                      child: CircularProgressIndicator(color: kGold),
                     )
                   : RefreshIndicator(
                       color: kBlue,
@@ -1008,18 +626,10 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
                               physics:
                                   const AlwaysScrollableScrollPhysics(),
                               padding:
-                                  const EdgeInsets.fromLTRB(
-                                14,
-                                6,
-                                14,
-                                24,
-                              ),
+                                  const EdgeInsets.fromLTRB(14, 6, 14, 24),
                               itemCount: _visibleItems.length,
-                              itemBuilder: (context, index) {
-                                return _mediaTile(
-                                  _visibleItems[index],
-                                );
-                              },
+                              itemBuilder: (context, index) =>
+                                  _mediaTile(_visibleItems[index]),
                             ),
                     ),
             ),
