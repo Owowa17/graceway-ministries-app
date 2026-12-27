@@ -15,7 +15,7 @@ import 'community.dart';
 import 'live.dart';
 import 'radio_rooms.dart';
 import 'reading_plan.dart';
-import 'find_help.dart';
+import 'grace_toolkit.dart';
 import 'media_library.dart';
 import 'mini_player.dart';
 import 'grace_play.dart';
@@ -366,7 +366,6 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _openGivePage() => _navigate(const GivePage());
-  void _openFindHelp() => _navigate(const FindHelpPage());
   void _openRadioRooms() => _navigate(const RadioRoomsPage());
 
   @override
@@ -382,11 +381,6 @@ class _HomeShellState extends State<HomeShell> {
               onPressed: _openRadioRooms,
               visualDensity: VisualDensity.compact,
             ),
-          IconButton(
-            icon: const Icon(Icons.handyman_outlined),
-            tooltip: 'Find Help',
-            onPressed: _openFindHelp,
-          ),
           IconButton(
             icon: const Icon(Icons.volunteer_activism),
             tooltip: 'Give',
@@ -928,7 +922,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _openReadingPlan() => _open(const ReadingPlanPage());
-  void _openFindHelp() => _open(const FindHelpPage());
+  void _openToolkit() => _open(const GraceToolkitPage());
   void _openRadioRooms() => _open(const RadioRoomsPage());
   void _openMediaLibrary() => _open(const MediaLibraryPage());
   void _openGracePlay() => _open(const GracePlayPage());
@@ -1399,39 +1393,16 @@ class _HomePageState extends State<HomePage> {
               onTap: _openRadioRooms,
             ),
 
-            // ---------------- FIND HELP CARD ----------------
+            // ---------------- GRACE TOOLKIT CARD ----------------
 
-            Card(
-              elevation: 2,
-              margin: const EdgeInsets.only(bottom: 20),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: ListTile(
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 8,
-                ),
-                leading: const CircleAvatar(
-                  backgroundColor: Color(0xFF0F7B3F),
-                  foregroundColor: Colors.white,
-                  child: Icon(Icons.handyman),
-                ),
-                title: const Text(
-                  'Graceway Find Help',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: kBlue,
-                  ),
-                ),
-                subtitle: const Text(
-                  'Find service providers: Plumbers, electricians, '
-                  'phone repairers, carpenters, painters and cleaners '
-                  'in Ikorodu, Apapa, Ikoyi, Lekki and Ajah.',
-                ),
-                trailing: const Icon(Icons.arrow_forward_ios, size: 16),
-                onTap: _openFindHelp,
-              ),
+            _featureCard(
+              icon: Icons.work_outline,
+              title: 'Grace Toolkit',
+              subtitle: 'Practical help for your next step.',
+              buttonIcon: Icons.arrow_forward,
+              buttonLabel: 'Explore',
+              thumbnail: 'assets/grace_toolkit.png',
+              onTap: _openToolkit,
             ),
 
             // ---------------- DAILY GRACE DEVOTIONAL ----------------
