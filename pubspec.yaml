@@ -53,6 +53,8 @@ flutter:
     - assets/icon.png
     - assets/pastor.png
     - assets/relationship_series.png
+    - assets/grace_play.png
+    - assets/open_line.png
 
     # All audio files: offline_worship.mp3 and any worship tracks.
     - assets/audio/
