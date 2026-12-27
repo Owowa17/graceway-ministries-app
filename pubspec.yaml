@@ -55,6 +55,7 @@ flutter:
     - assets/relationship_series.png
     - assets/grace_play.png
     - assets/open_line.png
+    - assets/grace_toolkit.png
 
     # All audio files: offline_worship.mp3 and any worship tracks.
     - assets/audio/
