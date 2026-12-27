@@ -1197,8 +1197,8 @@ class _HomePageState extends State<HomePage> {
                       borderRadius: BorderRadius.circular(12),
                       child: Image.asset(
                         thumbnail,
-                        width: 84,
-                        height: 84,
+                        width: 92,
+                        height: 92,
                         fit: BoxFit.cover,
                         errorBuilder: (_, __, ___) =>
                             Icon(icon, color: kBlue, size: 50),
@@ -1252,16 +1252,22 @@ class _HomePageState extends State<HomePage> {
                 ),
                 const SizedBox(height: 14),
               ],
-              SizedBox(
-                width: double.infinity,
+              Align(
+                alignment: Alignment.centerRight,
                 child: FilledButton.icon(
                   onPressed: onTap,
                   style: FilledButton.styleFrom(
                     backgroundColor: kBlue,
                     foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 13),
+                    side: const BorderSide(color: kGold),
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    textStyle: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                  icon: Icon(buttonIcon),
+                  icon: Icon(buttonIcon, size: 18, color: kGold),
                   label: Text(buttonLabel),
                 ),
               ),
@@ -1361,7 +1367,7 @@ class _HomePageState extends State<HomePage> {
               title: 'Relationship Series',
               subtitle: 'Messages on love, marriage and family',
               buttonIcon: Icons.play_circle_outline,
-              buttonLabel: 'Open Relationship Series',
+              buttonLabel: 'Listen',
               onTap: _openMediaLibrary,
               thumbnail: 'assets/relationship_series.png',
             ),
@@ -1373,7 +1379,8 @@ class _HomePageState extends State<HomePage> {
               title: 'Grace Play',
               subtitle: 'Listen to Daily Grace anywhere',
               buttonIcon: Icons.play_arrow_rounded,
-              buttonLabel: 'Play Today’s Devotional',
+              buttonLabel: 'Play Today',
+              thumbnail: 'assets/grace_play.png',
               onTap: _openGracePlay,
             ),
 
@@ -1387,7 +1394,8 @@ class _HomePageState extends State<HomePage> {
                   'prayer, Bible study, or fellowship. The host '
                   'speaks; listeners raise a hand to ask to speak.',
               buttonIcon: Icons.radio_rounded,
-              buttonLabel: 'Open Graceway Radio',
+              buttonLabel: 'Join Room',
+              thumbnail: 'assets/open_line.png',
               onTap: _openRadioRooms,
             ),
 
