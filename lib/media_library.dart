@@ -440,7 +440,11 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
         children: [
           const Row(
             children: [
-              Icon(Icons.favorite_outline, color: kGold, size: 28),
+              Image(
+                image: AssetImage('assets/relationship_series.png'),
+                width: 72,
+                height: 72,
+              ),
               SizedBox(width: 10),
               Expanded(
                 child: Text(
