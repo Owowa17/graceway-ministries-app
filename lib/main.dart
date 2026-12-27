@@ -1173,6 +1173,7 @@ class _HomePageState extends State<HomePage> {
     required String buttonLabel,
     required VoidCallback onTap,
     String? body,
+    String? thumbnail,
   }) {
     return Card(
       elevation: 3,
@@ -1191,11 +1192,24 @@ class _HomePageState extends State<HomePage> {
             children: [
               Row(
                 children: [
-                  CircleAvatar(
-                    radius: 25,
-                    backgroundColor: kBlue,
-                    child: Icon(icon, color: kGold, size: 28),
-                  ),
+                  if (thumbnail != null)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Image.asset(
+                        thumbnail,
+                        width: 84,
+                        height: 84,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) =>
+                            Icon(icon, color: kBlue, size: 50),
+                      ),
+                    )
+                  else
+                    CircleAvatar(
+                      radius: 25,
+                      backgroundColor: kBlue,
+                      child: Icon(icon, color: kGold, size: 28),
+                    ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -1349,6 +1363,7 @@ class _HomePageState extends State<HomePage> {
               buttonIcon: Icons.play_circle_outline,
               buttonLabel: 'Open Relationship Series',
               onTap: _openMediaLibrary,
+              thumbnail: 'assets/relationship_series.png',
             ),
 
             // ---------------- GRACE PLAY CARD ----------------
