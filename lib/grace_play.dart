@@ -708,7 +708,7 @@ class _GracePlayPageState extends State<GracePlayPage> {
                 Card(
                   color: Colors.white,
                   child: SwitchListTile(
-                    active: kGold,
+                    activeColor: kGold,
                     title: const Text(
                       'Autoplay today’s devotional',
                       style: TextStyle(
