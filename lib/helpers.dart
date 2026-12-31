@@ -31,7 +31,7 @@ const Color kGreen = Color(0xFF0F7B3F);
 // This is NOT the Graceway Live API.
 
 const String kScriptUrl =
-    'https://script.google.com/macros/s/AKfycbzOG0G3IHhjpGTLX_-yj73Q70Kc2N-186yxVoo7nGpjWPUCcSFY3HqeLV7sBJZrLOkx/exec';
+    'https://script.google.com/macros/s/AKfycbwlG2ttLVbwyzBpd5GpjBjWmWuRxYmvVoq-0WXXJ0aZ16CiBjjQCzlw2763bS1fG2dp/exec';
 
 // ============================================================
 // SHARED APPS SCRIPT POST REQUEST
