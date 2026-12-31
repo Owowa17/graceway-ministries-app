@@ -1,7 +1,10 @@
 
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_player_service.dart';
@@ -9,17 +12,45 @@ import 'helpers.dart';
 
 // ============================================================
 // GRACEWAY & HEALING MINISTRIES
-// GRACE PLAY — DAILY GRACE AUDIO LIBRARY
+// GRACE PLAY — LIVE DAILY GRACE AUDIO LIBRARY
+// VERSION 2.0
+//
+// Source: Google Apps Script GracePlay library
+// Playback: Existing shared AudioPlayerService
 // ============================================================
 
-// Cloudflare R2 audio storage.
-// Expected files:
-// graceplay/YYYY-MM-DD.mp3
-
-const String _base =
-    'https://pub-6be9867e6e68411d958a61977aa15f40.r2.dev/graceplay';
-
 const String _autoplayKey = 'grace_play_autoplay';
+
+class GracePlayEpisode {
+  final String date;
+  final String title;
+  final String verse;
+  final String audioUrl;
+  final String audioFileId;
+  final String status;
+
+  const GracePlayEpisode({
+    required this.date,
+    required this.title,
+    required this.verse,
+    required this.audioUrl,
+    required this.audioFileId,
+    required this.status,
+  });
+
+  factory GracePlayEpisode.fromJson(Map<String, dynamic> json) {
+    return GracePlayEpisode(
+      date: (json['date'] ?? '').toString(),
+      title: (json['title'] ?? 'Daily Grace').toString(),
+      verse: (json['verse'] ?? '').toString(),
+      audioUrl: (json['audioUrl'] ?? '').toString(),
+      audioFileId: (json['audioFileId'] ?? '').toString(),
+      status: (json['status'] ?? '').toString(),
+    );
+  }
+
+  String get id => 'graceplay-$date-$audioFileId';
+}
 
 class GracePlayPage extends StatefulWidget {
   const GracePlayPage({super.key});
@@ -32,49 +63,15 @@ class _GracePlayPageState extends State<GracePlayPage> {
   // Always use the existing shared application player.
   AudioPlayer get _player => audioPlayerService.player;
 
+  final List<GracePlayEpisode> _episodes = [];
+
   bool _autoplay = true;
   bool _loading = true;
   bool _busy = false;
+  bool _refreshing = false;
 
   String? _error;
-
   double? _dragValue;
-
-  late final List<DateTime> _days = List.generate(7, (i) {
-    final now = DateTime.now();
-
-    return DateTime(
-      now.year,
-      now.month,
-      now.day - i,
-    );
-  });
-
-  // ==========================================================
-  // DATE HELPERS
-  // ==========================================================
-
-  String _key(DateTime date) {
-    return '${date.year}-'
-        '${date.month.toString().padLeft(2, '0')}-'
-        '${date.day.toString().padLeft(2, '0')}';
-  }
-
-  String _id(DateTime date) {
-    return 'graceplay-${_key(date)}';
-  }
-
-  String _label(DateTime date) {
-    if (_key(date) == _key(_days.first)) {
-      return 'Today';
-    }
-
-    if (_key(date) == _key(_days[1])) {
-      return 'Yesterday';
-    }
-
-    return _key(date);
-  }
 
   // ==========================================================
   // CURRENT MEDIA
@@ -82,20 +79,31 @@ class _GracePlayPageState extends State<GracePlayPage> {
 
   String? get _loadedId {
     final tag = _player.sequenceState?.currentSource?.tag;
-
     return tag is MediaItem ? tag.id : null;
   }
 
-  bool _isGracePlay(DateTime date) {
-    return _loadedId == _id(date);
+  GracePlayEpisode? get _currentEpisode {
+    final id = _loadedId;
+
+    if (id == null) return null;
+
+    for (final episode in _episodes) {
+      if (episode.id == id) return episode;
+    }
+
+    return null;
+  }
+
+  bool _isCurrent(GracePlayEpisode episode) {
+    return _loadedId == episode.id;
   }
 
   bool get _hasGracePlayAudio {
     return (_loadedId ?? '').startsWith('graceplay-');
   }
 
-  bool _isPlaying(DateTime date) {
-    return _isGracePlay(date) &&
+  bool _isPlaying(GracePlayEpisode episode) {
+    return _isCurrent(episode) &&
         _player.playing &&
         _player.processingState != ProcessingState.completed;
   }
@@ -116,17 +124,13 @@ class _GracePlayPageState extends State<GracePlayPage> {
 
       if (!mounted) return;
 
-      final autoplay = prefs.getBool(_autoplayKey) ?? true;
+      _autoplay = prefs.getBool(_autoplayKey) ?? true;
 
-      setState(() {
-        _autoplay = autoplay;
-        _loading = false;
-      });
+      await _fetchLibrary(initial: true);
 
-      if (!autoplay) return;
+      if (!mounted || !_autoplay || _episodes.isEmpty) return;
 
-      // Never interrupt an existing radio stream or another
-      // audio feature.
+      // Never interrupt Graceway Radio or another audio feature.
       if (_player.audioSource != null && !_hasGracePlayAudio) {
         debugPrint(
           'Grace Play autoplay skipped: another audio source is loaded.',
@@ -134,37 +138,177 @@ class _GracePlayPageState extends State<GracePlayPage> {
         return;
       }
 
-      // Do not replace another Grace Play episode automatically.
-      if (_hasGracePlayAudio &&
-          _loadedId != _id(_days.first)) {
+      // Do not replace an already loaded Grace Play episode.
+      if (_hasGracePlayAudio) {
+        final current = _currentEpisode;
+
+        if (current != null) {
+          if (_player.processingState == ProcessingState.completed) {
+            await _player.seek(Duration.zero);
+          }
+
+          if (!_player.playing) {
+            await _player.play();
+          }
+        }
+
         return;
       }
 
-      // Resume today's episode if it is already loaded.
-      if (_isGracePlay(_days.first)) {
-        if (_player.processingState == ProcessingState.completed) {
-          await _player.seek(Duration.zero);
-        }
-
-        if (!_player.playing) {
-          await _player.play();
-        }
-
-        return;
-      }
-
-      // Only autoplay when the shared player is idle.
+      // Autoplay the newest published episode only when idle.
       if (_player.audioSource == null) {
-        await _loadEpisode(_days.first);
+        await _loadEpisode(_episodes.first);
       }
     } catch (e) {
       debugPrint('Grace Play startup error: $e');
 
       if (mounted) {
         setState(() {
-          _error = 'Grace Play could not start automatically.';
+          _error = 'Grace Play could not start. Please refresh the library.';
+          _loading = false;
         });
       }
+    }
+  }
+
+  // ==========================================================
+  // FETCH PUBLISHED GRACE PLAY LIBRARY
+  // ==========================================================
+
+  Future<void> _fetchLibrary({bool initial = false}) async {
+    if (!initial && _refreshing) return;
+
+    if (mounted) {
+      setState(() {
+        if (initial) {
+          _loading = true;
+        } else {
+          _refreshing = true;
+        }
+
+        _error = null;
+      });
+    }
+
+    try {
+      final uri = Uri.parse(kScriptUrl).replace(
+        queryParameters: {
+          'action': 'get_grace_play',
+        },
+      );
+
+      final response = await http.get(
+        uri,
+        headers: const {
+          'Accept': 'application/json',
+        },
+      ).timeout(const Duration(seconds: 35));
+
+      if (response.statusCode < 200 ||
+          response.statusCode >= 300) {
+        throw Exception(
+          'Server returned HTTP ${response.statusCode}.',
+        );
+      }
+
+      final body = response.body.trim();
+
+      if (body.isEmpty) {
+        throw Exception('The server returned an empty response.');
+      }
+
+      final decoded = jsonDecode(body);
+
+      if (decoded is! Map) {
+        throw Exception('Invalid Grace Play server response.');
+      }
+
+      final result = Map<String, dynamic>.from(decoded);
+
+      if (result['success'] != true) {
+        throw Exception(
+          result['message']?.toString() ??
+              'Unable to retrieve the Grace Play library.',
+        );
+      }
+
+      final rawItems = result['items'];
+
+      if (rawItems is! List) {
+        throw Exception('The Grace Play library format is invalid.');
+      }
+
+      final loadedEpisodes = <GracePlayEpisode>[];
+
+      for (final raw in rawItems) {
+        if (raw is! Map) continue;
+
+        final episode = GracePlayEpisode.fromJson(
+          Map<String, dynamic>.from(raw),
+        );
+
+        final audioUri = Uri.tryParse(episode.audioUrl);
+
+        final validUrl = audioUri != null &&
+            audioUri.scheme == 'https' &&
+            audioUri.host.isNotEmpty;
+
+        if (episode.status.toLowerCase() != 'ready' ||
+            episode.date.isEmpty ||
+            episode.audioUrl.isEmpty ||
+            !validUrl) {
+          continue;
+        }
+
+        loadedEpisodes.add(episode);
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        _episodes
+          ..clear()
+          ..addAll(loadedEpisodes);
+
+        _error = loadedEpisodes.isEmpty
+            ? 'No published devotional audio is available yet.'
+            : null;
+      });
+
+      debugPrint(
+        'Grace Play library loaded: ${loadedEpisodes.length} episodes.',
+      );
+    } catch (e) {
+      debugPrint('Grace Play library error: $e');
+
+      if (mounted) {
+        setState(() {
+          _error =
+              'Unable to load the Grace Play library. '
+              'Check your internet connection and try again.';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _refreshing = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _refreshLibrary() async {
+    await _fetchLibrary();
+
+    if (!mounted) return;
+
+    if (_episodes.isNotEmpty) {
+      say(
+        context,
+        'Grace Play library refreshed.',
+        success: true,
+      );
     }
   }
 
@@ -179,25 +323,24 @@ class _GracePlayPageState extends State<GracePlayPage> {
 
     try {
       final prefs = await SharedPreferences.getInstance();
-
       await prefs.setBool(_autoplayKey, value);
     } catch (e) {
       debugPrint('Autoplay preference error: $e');
     }
 
-    if (!value) return;
+    if (!value || _episodes.isEmpty) return;
 
-    // Enabling autoplay should not replace an existing stream.
+    // Never replace another active audio source.
     if (_player.audioSource != null) return;
 
-    await _play(_days.first);
+    await _play(_episodes.first);
   }
 
   // ==========================================================
   // LOAD EPISODE
   // ==========================================================
 
-  Future<void> _loadEpisode(DateTime date) async {
+  Future<void> _loadEpisode(GracePlayEpisode episode) async {
     if (_busy) return;
 
     setState(() {
@@ -207,28 +350,28 @@ class _GracePlayPageState extends State<GracePlayPage> {
     });
 
     try {
-      final dateKey = _key(date);
-
       final item = AudioItem(
-        id: _id(date),
-        title: 'Daily Grace — $dateKey',
+        id: episode.id,
+        title: episode.title,
         artist: 'Graceway & Healing Ministries',
         album: 'Grace Play',
-      audioUrl: '$_base/$dateKey.mp3',
+        audioUrl: episode.audioUrl,
       );
 
+      // Use the existing shared player service.
       await audioPlayerService.playList([item]);
 
-      debugPrint('Grace Play loaded: $dateKey');
+      debugPrint(
+        'Grace Play episode loaded: ${episode.title} (${episode.date})',
+      );
     } catch (e) {
       debugPrint('Grace Play playback error: $e');
 
       if (mounted) {
         setState(() {
           _error =
-              'Unable to play ${_key(date)}. '
-              'The audio may not have been uploaded yet, '
-              'or your internet connection may be unavailable.';
+              'Unable to play "${episode.title}". '
+              'Please check your connection or try again.';
         });
       }
     } finally {
@@ -244,7 +387,7 @@ class _GracePlayPageState extends State<GracePlayPage> {
   // PLAY / PAUSE
   // ==========================================================
 
-  Future<void> _play(DateTime date) async {
+  Future<void> _play(GracePlayEpisode episode) async {
     if (_busy) return;
 
     try {
@@ -252,7 +395,7 @@ class _GracePlayPageState extends State<GracePlayPage> {
         _error = null;
       });
 
-      if (_isGracePlay(date)) {
+      if (_isCurrent(episode)) {
         if (_player.processingState == ProcessingState.completed) {
           await _player.seek(Duration.zero);
           await _player.play();
@@ -265,7 +408,7 @@ class _GracePlayPageState extends State<GracePlayPage> {
         return;
       }
 
-      await _loadEpisode(date);
+      await _loadEpisode(episode);
     } catch (e) {
       debugPrint('Grace Play control error: $e');
 
@@ -287,9 +430,8 @@ class _GracePlayPageState extends State<GracePlayPage> {
 
       if (duration == null) return;
 
-      final safePosition = position > duration
-          ? duration
-          : position;
+      final safePosition =
+          position > duration ? duration : position;
 
       await _player.seek(safePosition);
     } catch (e) {
@@ -302,27 +444,52 @@ class _GracePlayPageState extends State<GracePlayPage> {
   // ==========================================================
 
   Future<void> _previousEpisode() async {
-    final currentId = _loadedId;
+    final current = _currentEpisode;
+    if (current == null) return;
 
-    final index = _days.indexWhere(
-      (date) => _id(date) == currentId,
-    );
+    final index = _episodes.indexOf(current);
 
-    if (index >= 0 && index < _days.length - 1) {
-      await _play(_days[index + 1]);
+    // Library is newest first, so older is the next index.
+    if (index >= 0 && index < _episodes.length - 1) {
+      await _play(_episodes[index + 1]);
     }
   }
 
   Future<void> _nextEpisode() async {
-    final currentId = _loadedId;
+    final current = _currentEpisode;
+    if (current == null) return;
 
-    final index = _days.indexWhere(
-      (date) => _id(date) == currentId,
-    );
+    final index = _episodes.indexOf(current);
 
+    // Previous index is a newer episode.
     if (index > 0) {
-      await _play(_days[index - 1]);
+      await _play(_episodes[index - 1]);
     }
+  }
+
+  // ==========================================================
+  // DATE LABEL
+  // ==========================================================
+
+  String _label(GracePlayEpisode episode) {
+    final today = DateTime.now();
+
+    final todayKey =
+        '${today.year}-'
+        '${today.month.toString().padLeft(2, '0')}-'
+        '${today.day.toString().padLeft(2, '0')}';
+
+    final yesterday = today.subtract(const Duration(days: 1));
+
+    final yesterdayKey =
+        '${yesterday.year}-'
+        '${yesterday.month.toString().padLeft(2, '0')}-'
+        '${yesterday.day.toString().padLeft(2, '0')}';
+
+    if (episode.date == todayKey) return 'Today';
+    if (episode.date == yesterdayKey) return 'Yesterday';
+
+    return episode.date;
   }
 
   // ==========================================================
@@ -352,13 +519,11 @@ class _GracePlayPageState extends State<GracePlayPage> {
         child: StreamBuilder<PlayerState>(
           stream: _player.playerStateStream,
           builder: (context, stateSnapshot) {
-            final state = stateSnapshot.data ?? _player.playerState;
+            final state =
+                stateSnapshot.data ?? _player.playerState;
 
-            final currentDate = _days.where(
-              (date) => _isGracePlay(date),
-            ).firstOrNull;
-
-            final isGracePlay = currentDate != null;
+            final currentEpisode = _currentEpisode;
+            final isGracePlay = currentEpisode != null;
 
             final playing = isGracePlay &&
                 state.playing &&
@@ -393,7 +558,7 @@ class _GracePlayPageState extends State<GracePlayPage> {
 
                 Text(
                   isGracePlay
-                      ? 'Daily Grace — ${_key(currentDate)}'
+                      ? currentEpisode.title
                       : 'Grace Play',
                   style: const TextStyle(
                     color: kBlue,
@@ -406,13 +571,26 @@ class _GracePlayPageState extends State<GracePlayPage> {
 
                 Text(
                   isGracePlay
-                      ? 'Graceway & Healing Ministries'
+                      ? currentEpisode.date
                       : 'Select a devotional episode to begin.',
                   style: const TextStyle(
                     color: Colors.black54,
                     fontSize: 13,
                   ),
                 ),
+
+                if (isGracePlay &&
+                    currentEpisode.verse.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    currentEpisode.verse,
+                    style: const TextStyle(
+                      color: Colors.black87,
+                      fontSize: 13,
+                      height: 1.5,
+                    ),
+                  ),
+                ],
 
                 const SizedBox(height: 18),
 
@@ -430,8 +608,8 @@ class _GracePlayPageState extends State<GracePlayPage> {
                     final actualValue =
                         position.inMilliseconds.toDouble();
 
-                    final sliderValue = (_dragValue ?? actualValue)
-                        .clamp(0.0, maxMs);
+                    final sliderValue =
+                        (_dragValue ?? actualValue).clamp(0.0, maxMs);
 
                     return Column(
                       children: [
@@ -440,15 +618,15 @@ class _GracePlayPageState extends State<GracePlayPage> {
                           min: 0,
                           max: maxMs,
                           activeColor: kGold,
-                          inactiveColor:
-                              kGold.withValues(alpha: 0.2),
-                          onChanged: isGracePlay && duration > Duration.zero
-                              ? (value) {
-                                  setState(() {
-                                    _dragValue = value;
-                                  });
-                                }
-                              : null,
+                          inactiveColor: kGold.withValues(alpha: 0.2),
+                          onChanged:
+                              isGracePlay && duration > Duration.zero
+                                  ? (value) {
+                                      setState(() {
+                                        _dragValue = value;
+                                      });
+                                    }
+                                  : null,
                           onChangeEnd: isGracePlay
                               ? (value) async {
                                   await _seek(
@@ -473,8 +651,7 @@ class _GracePlayPageState extends State<GracePlayPage> {
                             Text(
                               _formatDuration(
                                 Duration(
-                                  milliseconds:
-                                      sliderValue.round(),
+                                  milliseconds: sliderValue.round(),
                                 ),
                               ),
                               style: const TextStyle(
@@ -522,8 +699,10 @@ class _GracePlayPageState extends State<GracePlayPage> {
                         onPressed: _busy
                             ? null
                             : isGracePlay
-                                ? () => _play(currentDate)
-                                : () => _play(_days.first),
+                                ? () => _play(currentEpisode)
+                                : _episodes.isNotEmpty
+                                    ? () => _play(_episodes.first)
+                                    : null,
                         style: FilledButton.styleFrom(
                           backgroundColor: kBlue,
                           foregroundColor: Colors.white,
@@ -581,12 +760,12 @@ class _GracePlayPageState extends State<GracePlayPage> {
   }
 
   // ==========================================================
-  // EPISODE LIST
+  // EPISODE LIST ITEM
   // ==========================================================
 
-  Widget _buildEpisode(DateTime date) {
-    final selected = _isGracePlay(date);
-    final playing = _isPlaying(date);
+  Widget _buildEpisode(GracePlayEpisode episode) {
+    final selected = _isCurrent(episode);
+    final playing = _isPlaying(episode);
 
     return Card(
       elevation: selected ? 2 : 0,
@@ -603,7 +782,7 @@ class _GracePlayPageState extends State<GracePlayPage> {
       child: ListTile(
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 14,
-          vertical: 5,
+          vertical: 7,
         ),
         leading: CircleAvatar(
           backgroundColor: selected ? kBlue : kBg,
@@ -615,15 +794,33 @@ class _GracePlayPageState extends State<GracePlayPage> {
           ),
         ),
         title: Text(
-          _label(date),
+          episode.title,
           style: const TextStyle(
             color: kBlue,
             fontWeight: FontWeight.bold,
           ),
         ),
-        subtitle: Text(
-          'Daily Grace • ${_key(date)}',
-          style: const TextStyle(fontSize: 12),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const SizedBox(height: 4),
+            Text(
+              '${_label(episode)} • ${episode.date}',
+              style: const TextStyle(fontSize: 12),
+            ),
+            if (episode.verse.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                episode.verse,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: Colors.black54,
+                ),
+              ),
+            ],
+          ],
         ),
         trailing: Icon(
           playing
@@ -632,7 +829,7 @@ class _GracePlayPageState extends State<GracePlayPage> {
           color: kGold,
           size: 36,
         ),
-        onTap: _busy ? null : () => _play(date),
+        onTap: _busy ? null : () => _play(episode),
       ),
     );
   }
@@ -647,6 +844,23 @@ class _GracePlayPageState extends State<GracePlayPage> {
       backgroundColor: kBg,
       appBar: AppBar(
         title: const Text('Grace Play'),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh library',
+            onPressed: _loading || _refreshing
+                ? null
+                : _refreshLibrary,
+            icon: _refreshing
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                    ),
+                  )
+                : const Icon(Icons.refresh_rounded),
+          ),
+        ],
       ),
       body: _loading
           ? const Center(
@@ -751,9 +965,9 @@ class _GracePlayPageState extends State<GracePlayPage> {
                           ),
                           IconButton(
                             tooltip: 'Retry',
-                            onPressed: _busy
+                            onPressed: _busy || _episodes.isEmpty
                                 ? null
-                                : () => _play(_days.first),
+                                : () => _play(_episodes.first),
                             icon: const Icon(Icons.refresh),
                           ),
                         ],
@@ -771,20 +985,75 @@ class _GracePlayPageState extends State<GracePlayPage> {
 
                 // LIBRARY
 
-                const Text(
-                  'YOUR DAILY GRACE LIBRARY',
-                  style: TextStyle(
-                    color: kBlue,
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 1.1,
-                  ),
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'YOUR DAILY GRACE LIBRARY',
+                        style: TextStyle(
+                          color: kBlue,
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 1.1,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '${_episodes.length} episode${_episodes.length == 1 ? '' : 's'}',
+                      style: const TextStyle(
+                        color: Colors.black54,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
                 ),
 
                 const SizedBox(height: 12),
 
-                for (final date in _days)
-                  _buildEpisode(date),
+                if (_episodes.isEmpty)
+                  Card(
+                    color: Colors.white,
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        children: [
+                          const Icon(
+                            Icons.library_music_outlined,
+                            color: kGold,
+                            size: 42,
+                          ),
+                          const SizedBox(height: 10),
+                          const Text(
+                            'No published episodes yet',
+                            style: TextStyle(
+                              color: kBlue,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          const Text(
+                            'Published Daily Grace audio will appear here.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: Colors.black54,
+                              fontSize: 13,
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          OutlinedButton.icon(
+                            onPressed: _refreshing
+                                ? null
+                                : _refreshLibrary,
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Refresh library'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                else
+                  for (final episode in _episodes)
+                    _buildEpisode(episode),
 
                 const SizedBox(height: 20),
 
