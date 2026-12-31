@@ -24,6 +24,7 @@ import 'grace_play.dart';
 // ============================================================
 // GRACEWAY & HEALING MINISTRIES
 // MAIN APPLICATION
+// VERSION: NO REGISTRATION
 // ============================================================
 
 // ------------------------------------------------------------
@@ -43,10 +44,6 @@ const Duration _devotionalPerAttempt = Duration(seconds: 5);
 
 const String _deviceIdKey = 'device_id';
 const String _devotionalCacheKey = 'devotional_cache';
-
-const String _userIdKey = 'graceway_user_id';
-const String _userNameKey = 'graceway_user_name';
-const String _userPhoneKey = 'graceway_user_phone';
 
 // ============================================================
 // ENTRY POINT
@@ -144,9 +141,6 @@ Future<http.Response> _sendAndFollowRedirects({
       throw TimeoutException('Redirect request timed out.');
     }
 
-    // Google Apps Script may redirect to its response host.
-    // This follows the redirect as GET, matching the existing
-    // behaviour used by the devotional and POST requests.
     final followRequest =
         http.Request('GET', initial.url.resolve(location));
 
@@ -204,101 +198,6 @@ Future<String> _getOrCreateDeviceId() async {
   } catch (_) {
     final rng = Random();
     return 'viewer-${rng.nextInt(1 << 32)}@graceway.com';
-  }
-}
-
-// ============================================================
-// REGISTRATION API
-// ============================================================
-
-Future<Map<String, dynamic>> _registerWithAppsScript({
-  required String fullName,
-  required String whatsappNumber,
-  required String deviceId,
-}) async {
-  final client = http.Client();
-
-  try {
-    final request = http.Request('POST', Uri.parse(kScriptUrl));
-
-    request.headers['Accept'] = 'application/json';
-    request.headers['User-Agent'] = _userAgent;
-
-    request.bodyFields = {
-      'type': 'register_user',
-      'fullName': fullName.trim(),
-      'whatsappNumber': whatsappNumber.trim(),
-      'deviceId': deviceId,
-    };
-
-    final response = await _sendAndFollowRedirects(
-      client: client,
-      initial: request,
-      timeout: const Duration(seconds: 25),
-      userAgent: _userAgent,
-      deadline: DateTime.now().add(const Duration(seconds: 25)),
-    );
-
-    if (response.statusCode != 200) {
-      throw Exception(
-        'Registration server error: HTTP ${response.statusCode}',
-      );
-    }
-
-    final decoded = jsonDecode(response.body);
-
-    if (decoded is! Map<String, dynamic>) {
-      throw Exception('Invalid registration response.');
-    }
-
-    return decoded;
-  } finally {
-    client.close();
-  }
-}
-
-// ============================================================
-// USER ACTIVITY UPDATE
-// ============================================================
-
-Future<void> _updateRegisteredUserActivity({
-  required String userId,
-  required String deviceId,
-}) async {
-  final client = http.Client();
-
-  try {
-    final request = http.Request('POST', Uri.parse(kScriptUrl));
-
-    request.headers['Accept'] = 'application/json';
-    request.headers['User-Agent'] = _userAgent;
-
-    request.bodyFields = {
-      'type': 'update_user_activity',
-      'userId': userId,
-      'deviceId': deviceId,
-    };
-
-    final response = await _sendAndFollowRedirects(
-      client: client,
-      initial: request,
-      timeout: const Duration(seconds: 15),
-      userAgent: _userAgent,
-      deadline: DateTime.now().add(const Duration(seconds: 15)),
-    );
-
-    if (response.statusCode != 200) {
-      debugPrint(
-        'User activity update failed: HTTP ${response.statusCode}',
-      );
-    } else {
-      debugPrint('Graceway user activity updated.');
-    }
-  } catch (e) {
-    // An activity failure must never block app startup.
-    debugPrint('User activity update error: $e');
-  } finally {
-    client.close();
   }
 }
 
@@ -396,298 +295,8 @@ class PastorAvatar extends StatelessWidget {
 }
 
 // ============================================================
-// REGISTRATION SCREEN
-// Full Name + WhatsApp Number
-// No OTP
-// ============================================================
-
-class RegistrationPage extends StatefulWidget {
-  const RegistrationPage({super.key});
-
-  @override
-  State<RegistrationPage> createState() => _RegistrationPageState();
-}
-
-class _RegistrationPageState extends State<RegistrationPage> {
-  final _formKey = GlobalKey<FormState>();
-  final _nameController = TextEditingController();
-  final _phoneController = TextEditingController();
-
-  bool _submitting = false;
-
-  @override
-  void dispose() {
-    _nameController.dispose();
-    _phoneController.dispose();
-    super.dispose();
-  }
-
-  String? _validatePhone(String? value) {
-    final phone = (value ?? '').trim();
-
-    if (!phone.startsWith('+')) {
-      return 'Include your country code, e.g. +234.';
-    }
-
-    final digits = phone.substring(1);
-
-    if (!RegExp(r'^[0-9]{8,15}$').hasMatch(digits)) {
-      return 'Enter a valid international number.';
-    }
-
-    return null;
-  }
-
-  Future<void> _register() async {
-    if (_submitting) return;
-
-    if (!_formKey.currentState!.validate()) return;
-
-    setState(() => _submitting = true);
-
-    try {
-      final deviceId = await _getOrCreateDeviceId();
-
-      final result = await _registerWithAppsScript(
-        fullName: _nameController.text.trim(),
-        whatsappNumber: _phoneController.text.trim(),
-        deviceId: deviceId,
-      );
-
-      if (!mounted) return;
-
-      if (result['status']?.toString().toLowerCase() != 'success') {
-        throw Exception(
-          result['message']?.toString() ?? 'Registration failed.',
-        );
-      }
-
-      final userId = result['userId']?.toString() ?? '';
-
-      if (userId.isEmpty) {
-        throw Exception(
-          'The server did not return a User ID. '
-          'Check the Apps Script registration response.',
-        );
-      }
-
-      final prefs = await SharedPreferences.getInstance();
-
-      await prefs.setString(_userIdKey, userId);
-      await prefs.setString(
-        _userNameKey,
-        _nameController.text.trim(),
-      );
-      await prefs.setString(
-        _userPhoneKey,
-        _phoneController.text.trim(),
-      );
-
-      // Update activity, but do not make successful registration
-      // depend on this secondary request.
-      unawaited(
-        _updateRegisteredUserActivity(
-          userId: userId,
-          deviceId: deviceId,
-        ),
-      );
-
-      if (!mounted) return;
-
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(
-          builder: (_) => const HomeShell(),
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            e.toString().replaceFirst('Exception: ', ''),
-          ),
-          backgroundColor: Colors.red.shade700,
-          duration: const Duration(seconds: 5),
-        ),
-      );
-    } finally {
-      if (mounted) {
-        setState(() => _submitting = false);
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: kBg,
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Form(
-              key: _formKey,
-              child: Column(
-                children: [
-                  const LogoImage(height: 115),
-                  const SizedBox(height: 22),
-                  const Text(
-                    'Welcome to Graceway',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: kBlue,
-                      fontSize: 25,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Healing for the broken. Grace for the journey.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: Colors.black54,
-                      fontSize: 14,
-                    ),
-                  ),
-                  const SizedBox(height: 30),
-                  Card(
-                    elevation: 2,
-                    color: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          const Text(
-                            'Create your account',
-                            style: TextStyle(
-                              color: kBlue,
-                              fontSize: 19,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          const Text(
-                            'Enter your name and WhatsApp number '
-                            'to get started.',
-                            style: TextStyle(
-                              color: Colors.black54,
-                              height: 1.5,
-                            ),
-                          ),
-                          const SizedBox(height: 22),
-                          TextFormField(
-                            controller: _nameController,
-                            textCapitalization:
-                                TextCapitalization.words,
-                            keyboardType: TextInputType.name,
-                            textInputAction: TextInputAction.next,
-                            decoration: InputDecoration(
-                              labelText: 'Full Name',
-                              hintText: 'Enter your full name',
-                              prefixIcon: const Icon(
-                                Icons.person_outline,
-                                color: kBlue,
-                              ),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            validator: (value) {
-                              if (value == null ||
-                                  value.trim().length < 2) {
-                                return 'Please enter your full name.';
-                              }
-                              return null;
-                            },
-                          ),
-                          const SizedBox(height: 18),
-                          TextFormField(
-                            controller: _phoneController,
-                            keyboardType: TextInputType.phone,
-                            textInputAction: TextInputAction.done,
-                            decoration: InputDecoration(
-                              labelText: 'WhatsApp Number',
-                              hintText: '+2348012345678',
-                              prefixIcon: const Icon(
-                                Icons.phone_android,
-                                color: kBlue,
-                              ),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            validator: _validatePhone,
-                            onFieldSubmitted: (_) => _register(),
-                          ),
-                          const SizedBox(height: 24),
-                          SizedBox(
-                            height: 52,
-                            child: FilledButton.icon(
-                              onPressed:
-                                  _submitting ? null : _register,
-                              style: FilledButton.styleFrom(
-                                backgroundColor: kBlue,
-                                foregroundColor: Colors.white,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                              icon: _submitting
-                                  ? const SizedBox(
-                                      height: 19,
-                                      width: 19,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: Colors.white,
-                                      ),
-                                    )
-                                  : const Icon(Icons.arrow_forward),
-                              label: Text(
-                                _submitting
-                                    ? 'Creating account...'
-                                    : 'Continue',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 16,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  const Text(
-                    'Your details help us maintain your Graceway '
-                    'account and reading progress. No verification '
-                    'code is required.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: Colors.black54,
-                      fontSize: 12,
-                      height: 1.5,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ============================================================
 // SPLASH SCREEN
-// Existing registered users go to Home.
-// New users go to Registration.
+// Opens Home directly. No registration required.
 // ============================================================
 
 class SplashScreen extends StatefulWidget {
@@ -701,52 +310,21 @@ class _SplashScreenState extends State<SplashScreen> {
   @override
   void initState() {
     super.initState();
-    _openNextScreen();
+    _openHome();
   }
 
-  Future<void> _openNextScreen() async {
-    await Future<void>.delayed(const Duration(seconds: 2));
+  Future<void> _openHome() async {
+    await Future<void>.delayed(
+      const Duration(seconds: 2),
+    );
 
     if (!mounted) return;
 
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final userId = prefs.getString(_userIdKey);
-      final deviceId = await _getOrCreateDeviceId();
-
-      if (!mounted) return;
-
-      if (userId != null && userId.trim().isNotEmpty) {
-        unawaited(
-          _updateRegisteredUserActivity(
-            userId: userId,
-            deviceId: deviceId,
-          ),
-        );
-
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute(
-            builder: (_) => const HomeShell(),
-          ),
-        );
-      } else {
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute(
-            builder: (_) => const RegistrationPage(),
-          ),
-        );
-      }
-    } catch (e) {
-      debugPrint('Startup error: $e');
-
-      if (!mounted) return;
-
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(
-          builder: (_) => const RegistrationPage(),
-        ),
-      );
-    }
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(
+        builder: (_) => const HomeShell(),
+      ),
+    );
   }
 
   @override
