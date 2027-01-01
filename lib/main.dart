@@ -17,7 +17,7 @@ import 'live.dart';
 import 'radio_rooms.dart';
 import 'reading_plan.dart';
 import 'grace_toolkit.dart';
-import 'media_library.dart';
+import 'relationship_series.dart';
 import 'mini_player.dart';
 import 'grace_play.dart';
 
@@ -1042,7 +1042,9 @@ class _HomePageState extends State<HomePage> {
 
   void _openRadioRooms() => _open(const RadioRoomsPage());
 
-  void _openMediaLibrary() => _open(const MediaLibraryPage());
+  void _openRelationshipSeries() {
+    _open(const RelationshipSeriesPage());
+  }
 
   void _openGracePlay() => _open(const GracePlayPage());
 
@@ -1505,6 +1507,7 @@ class _HomePageState extends State<HomePage> {
             const SizedBox(height: 20),
 
             // RELATIONSHIP SERIES
+            // Uses its own page, not the old media playlist.
 
             _featureCard(
               icon: Icons.favorite_outline,
@@ -1512,7 +1515,7 @@ class _HomePageState extends State<HomePage> {
               subtitle: 'Messages on love, marriage and family',
               buttonIcon: Icons.play_circle_outline,
               buttonLabel: 'Listen',
-              onTap: _openMediaLibrary,
+              onTap: _openRelationshipSeries,
               thumbnail: 'assets/relationship_series.png',
             ),
 
