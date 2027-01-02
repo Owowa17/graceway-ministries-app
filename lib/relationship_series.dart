@@ -12,8 +12,11 @@ import 'helpers.dart';
 // ============================================================
 // GRACEWAY & HEALING MINISTRIES
 // RELATIONSHIP SERIES
-// Uses Apps Script get_relationship_series endpoint.
+//
+// Reads the nested Apps Script playlist response.
+// Displays series and episode thumbnails.
 // Uses the existing shared AudioPlayerService.
+// Public users see Published episodes only.
 // ============================================================
 
 class RelationshipSeriesPage extends StatefulWidget {
@@ -43,17 +46,43 @@ class _RelationshipSeriesPageState
     _loadSeries();
   }
 
+  // ============================================================
+  // BASIC HELPERS
+  // ============================================================
+
+  String _value(dynamic value, [String fallback = '']) {
+    final result = value?.toString().trim() ?? '';
+    return result.isEmpty ? fallback : result;
+  }
+
   bool _validUrl(dynamic value) {
-    final uri = Uri.tryParse(value?.toString().trim() ?? '');
+    final uri = Uri.tryParse(
+      value?.toString().trim() ?? '',
+    );
 
     return uri != null &&
         (uri.scheme == 'https' || uri.scheme == 'http') &&
         uri.host.isNotEmpty;
   }
 
-  String _value(dynamic value, [String fallback = '']) {
-    final result = value?.toString().trim() ?? '';
-    return result.isEmpty ? fallback : result;
+  // Converts Google Drive sharing URLs into direct image URLs.
+  // The original Drive file ID and artwork remain unchanged.
+  String _imageUrl(dynamic value) {
+    final original = _value(value);
+
+    if (original.isEmpty) return '';
+
+    final match = RegExp(
+      r'(?:/file/d/|[?&]id=)([a-zA-Z0-9_-]+)',
+    ).firstMatch(original);
+
+    if (match != null) {
+      final fileId = match.group(1)!;
+
+      return 'https://drive.google.com/uc?export=view&id=$fileId';
+    }
+
+    return original;
   }
 
   int _episodeNumber(Map<String, dynamic> episode) {
@@ -62,6 +91,10 @@ class _RelationshipSeriesPageState
         ) ??
         0;
   }
+
+  // ============================================================
+  // LOAD RELATIONSHIP SERIES
+  // ============================================================
 
   Future<void> _loadSeries() async {
     if (!mounted) return;
@@ -104,35 +137,51 @@ class _RelationshipSeriesPageState
 
       if (decoded['success'] == false) {
         throw Exception(
-          _value(decoded['message'], 'Unable to load series.'),
+          _value(
+            decoded['message'],
+            'Unable to load series.',
+          ),
         );
       }
 
+      // IMPORTANT:
+      // Apps Script returns episodes INSIDE each series object.
+      // Correct structure:
+      // decoded['series'][0]['episodes']
+
       final rawSeries = decoded['series'];
-      final rawEpisodes = decoded['episodes'];
 
       final series = <Map<String, dynamic>>[];
       final episodes = <Map<String, dynamic>>[];
 
       if (rawSeries is List) {
         for (final item in rawSeries) {
-          if (item is Map) {
-            series.add(Map<String, dynamic>.from(item));
-          }
-        }
-      }
+          if (item is! Map) continue;
 
-      if (rawEpisodes is List) {
-        for (final item in rawEpisodes) {
-          if (item is Map) {
-            final episode = Map<String, dynamic>.from(item);
+          final seriesItem = Map<String, dynamic>.from(item);
 
-            final status = _value(
-              episode['status'],
-            ).toLowerCase();
+          series.add(seriesItem);
 
-            if (status == 'published') {
-              episodes.add(episode);
+          final rawEpisodes = seriesItem['episodes'];
+
+          if (rawEpisodes is List) {
+            for (final episodeItem in rawEpisodes) {
+              if (episodeItem is! Map) continue;
+
+              final episode =
+                  Map<String, dynamic>.from(episodeItem);
+
+              // Preserve the parent series ID if not supplied.
+              episode['seriesId'] ??= seriesItem['seriesId'];
+
+              // Public playlist must contain Published episodes only.
+              final status = _value(
+                episode['status'],
+              ).toLowerCase();
+
+              if (status == 'published') {
+                episodes.add(episode);
+              }
             }
           }
         }
@@ -151,13 +200,28 @@ class _RelationshipSeriesPageState
         _episodes = episodes;
 
         if (series.isNotEmpty) {
-          _selectedSeries = series.first;
+          final previousId = _value(
+            _selectedSeries?['seriesId'],
+          );
+
+          final matchingSeries = series.where(
+            (item) =>
+                _value(item['seriesId']) == previousId,
+          );
+
+          _selectedSeries = matchingSeries.isNotEmpty
+              ? matchingSeries.first
+              : series.first;
+        } else {
+          _selectedSeries = null;
         }
 
         _loading = false;
       });
     } on TimeoutException {
-      _showError('The server took too long to respond.');
+      _showError(
+        'The server took too long to respond.',
+      );
     } catch (e) {
       debugPrint('Relationship Series error: $e');
       _showError(e.toString());
@@ -166,15 +230,23 @@ class _RelationshipSeriesPageState
     }
   }
 
+  // ============================================================
+  // HTTP REQUEST AND REDIRECT HANDLING
+  // ============================================================
+
   Future<http.Response> _sendRequest(
     http.Client client,
     http.Request request,
   ) async {
-    final streamed = await client.send(request).timeout(_timeout);
+    final streamed = await client
+        .send(request)
+        .timeout(_timeout);
 
     if (streamed.statusCode == 301 ||
         streamed.statusCode == 302 ||
-        streamed.statusCode == 303) {
+        streamed.statusCode == 303 ||
+        streamed.statusCode == 307 ||
+        streamed.statusCode == 308) {
       final location = streamed.headers['location'];
 
       await streamed.stream.drain<void>();
@@ -190,12 +262,18 @@ class _RelationshipSeriesPageState
 
       redirected.headers['Accept'] = 'application/json';
 
+      final redirectedResponse = await client
+          .send(redirected)
+          .timeout(_timeout);
+
       return http.Response.fromStream(
-        await client.send(redirected).timeout(_timeout),
+        redirectedResponse,
       ).timeout(_timeout);
     }
 
-    return http.Response.fromStream(streamed).timeout(_timeout);
+    return http.Response.fromStream(
+      streamed,
+    ).timeout(_timeout);
   }
 
   void _showError(String message) {
@@ -207,21 +285,36 @@ class _RelationshipSeriesPageState
     });
   }
 
+  // ============================================================
+  // SELECTED SERIES AND EPISODES
+  // ============================================================
+
   List<Map<String, dynamic>> get _selectedEpisodes {
-    final selectedId = _value(_selectedSeries?['seriesId']);
+    final selectedId = _value(
+      _selectedSeries?['seriesId'],
+    );
 
     return _episodes.where((episode) {
       return _value(episode['seriesId']) == selectedId;
     }).toList();
   }
 
+  // ============================================================
+  // AUDIO PLAYLIST
+  // ============================================================
+
   List<AudioItem> _buildPlaylist() {
     return _selectedEpisodes
-        .where((episode) => _validUrl(episode['audioUrl']))
+        .where(
+          (episode) => _validUrl(episode['audioUrl']),
+        )
         .map((episode) {
       return AudioItem(
         id: _value(episode['episodeId']),
-        title: _value(episode['title'], 'Relationship Episode'),
+        title: _value(
+          episode['title'],
+          'Relationship Episode',
+        ),
         artist: 'Graceway & Healing Ministries',
         audioUrl: _value(episode['audioUrl']),
         album: _value(
@@ -238,18 +331,24 @@ class _RelationshipSeriesPageState
     final url = _value(episode['audioUrl']);
 
     if (!_validUrl(url)) {
-      _message('Audio for this episode is not available yet.');
+      _message(
+        'Audio for this episode is not available yet.',
+      );
       return;
     }
 
     final playlist = _buildPlaylist();
 
     if (playlist.isEmpty) {
-      _message('No playable episodes are available.');
+      _message(
+        'No playable episodes are available.',
+      );
       return;
     }
 
-    final episodeId = _value(episode['episodeId']);
+    final episodeId = _value(
+      episode['episodeId'],
+    );
 
     final index = playlist.indexWhere(
       (item) => item.id == episodeId,
@@ -265,7 +364,9 @@ class _RelationshipSeriesPageState
           )
           .catchError((Object error) {
         if (mounted) {
-          _message('Could not play episode: $error');
+          _message(
+            'Could not play episode: $error',
+          );
         }
       }),
     );
@@ -282,16 +383,28 @@ class _RelationshipSeriesPageState
     );
   }
 
+  // ============================================================
+  // USER MESSAGES
+  // ============================================================
+
   void _message(String message) {
     if (!mounted) return;
 
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
+      SnackBar(
+        content: Text(message),
+      ),
     );
   }
 
+  // ============================================================
+  // DURATION FORMAT
+  // ============================================================
+
   String _duration(dynamic value) {
-    final seconds = int.tryParse(value?.toString() ?? '');
+    final seconds = int.tryParse(
+      value?.toString() ?? '',
+    );
 
     if (seconds == null || seconds <= 0) {
       return '';
@@ -300,10 +413,16 @@ class _RelationshipSeriesPageState
     final minutes = seconds ~/ 60;
     final remaining = seconds % 60;
 
-    if (minutes == 0) return '${remaining}s';
+    if (minutes == 0) {
+      return '${remaining}s';
+    }
 
     return '${minutes}m ${remaining}s';
   }
+
+  // ============================================================
+  // SERIES HEADER
+  // ============================================================
 
   Widget _seriesHeader() {
     final title = _value(
@@ -316,7 +435,7 @@ class _RelationshipSeriesPageState
       'Biblical wisdom for healthy and lasting relationships.',
     );
 
-    final thumbnail = _value(
+    final thumbnail = _imageUrl(
       _selectedSeries?['thumbnailUrl'],
     );
 
@@ -326,7 +445,10 @@ class _RelationshipSeriesPageState
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [kBlue, Color(0xFF244E9D)],
+          colors: [
+            kBlue,
+            Color(0xFF244E9D),
+          ],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
@@ -339,7 +461,8 @@ class _RelationshipSeriesPageState
             children: [
               ClipRRect(
                 borderRadius: BorderRadius.circular(12),
-                child: thumbnail.isNotEmpty && _validUrl(thumbnail)
+                child: thumbnail.isNotEmpty &&
+                        _validUrl(thumbnail)
                     ? Image.network(
                         thumbnail,
                         width: 68,
@@ -407,6 +530,39 @@ class _RelationshipSeriesPageState
     );
   }
 
+  // ============================================================
+  // EPISODE THUMBNAIL FALLBACK
+  // ============================================================
+
+  Widget _episodeIcon(
+    Map<String, dynamic> episode,
+    int index,
+  ) {
+    final number = _episodeNumber(episode);
+
+    return Container(
+      width: 58,
+      height: 58,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: kBlue,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        '${number > 0 ? number : index + 1}',
+        style: const TextStyle(
+          color: kGold,
+          fontWeight: FontWeight.bold,
+          fontSize: 20,
+        ),
+      ),
+    );
+  }
+
+  // ============================================================
+  // EPISODE CARD
+  // ============================================================
+
   Widget _episodeTile(
     Map<String, dynamic> episode,
     int index,
@@ -428,7 +584,13 @@ class _RelationshipSeriesPageState
       episode['duration'],
     );
 
-    final playable = _validUrl(episode['audioUrl']);
+    final thumbnail = _imageUrl(
+      episode['thumbnailUrl'],
+    );
+
+    final playable = _validUrl(
+      episode['audioUrl'],
+    );
 
     final details = <String>[
       if (scripture.isNotEmpty) scripture,
@@ -450,15 +612,19 @@ class _RelationshipSeriesPageState
           horizontal: 14,
           vertical: 7,
         ),
-        leading: CircleAvatar(
-          backgroundColor: kBlue,
-          foregroundColor: kGold,
-          child: Text(
-            '${_episodeNumber(episode) > 0 ? _episodeNumber(episode) : index + 1}',
-            style: const TextStyle(
-              fontWeight: FontWeight.bold,
-            ),
-          ),
+        leading: ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: thumbnail.isNotEmpty &&
+                  _validUrl(thumbnail)
+              ? Image.network(
+                  thumbnail,
+                  width: 58,
+                  height: 58,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) =>
+                      _episodeIcon(episode, index),
+                )
+              : _episodeIcon(episode, index),
         ),
         title: Text(
           title,
@@ -503,10 +669,16 @@ class _RelationshipSeriesPageState
           color: playable ? kBlue : Colors.grey,
           size: 30,
         ),
-        onTap: playable ? () => _playEpisode(episode) : null,
+        onTap: playable
+            ? () => _playEpisode(episode)
+            : null,
       ),
     );
   }
+
+  // ============================================================
+  // EMPTY STATE
+  // ============================================================
 
   Widget _emptyState() {
     return ListView(
@@ -543,6 +715,10 @@ class _RelationshipSeriesPageState
     );
   }
 
+  // ============================================================
+  // MAIN SCREEN
+  // ============================================================
+
   @override
   Widget build(BuildContext context) {
     final episodes = _selectedEpisodes;
@@ -561,7 +737,9 @@ class _RelationshipSeriesPageState
       ),
       body: _loading
           ? const Center(
-              child: CircularProgressIndicator(color: kGold),
+              child: CircularProgressIndicator(
+                color: kGold,
+              ),
             )
           : _error != null
               ? Center(
@@ -598,32 +776,41 @@ class _RelationshipSeriesPageState
                       : ListView(
                           physics:
                               const AlwaysScrollableScrollPhysics(),
-                          padding: const EdgeInsets.only(bottom: 30),
+                          padding: const EdgeInsets.only(
+                            bottom: 30,
+                          ),
                           children: [
                             _seriesHeader(),
+
                             if (_series.length > 1)
                               Padding(
-                                padding: const EdgeInsets.symmetric(
+                                padding:
+                                    const EdgeInsets.symmetric(
                                   horizontal: 14,
                                 ),
-                                child: DropdownButtonFormField<String>(
+                                child:
+                                    DropdownButtonFormField<String>(
                                   value: _value(
                                     _selectedSeries?['seriesId'],
                                   ),
-                                  decoration: const InputDecoration(
+                                  decoration:
+                                      const InputDecoration(
                                     labelText: 'Choose a series',
                                     filled: true,
                                     fillColor: Colors.white,
                                   ),
                                   items: _series.map((series) {
                                     return DropdownMenuItem<String>(
-                                      value: _value(series['seriesId']),
+                                      value: _value(
+                                        series['seriesId'],
+                                      ),
                                       child: Text(
                                         _value(
                                           series['title'],
                                           'Untitled series',
                                         ),
-                                        overflow: TextOverflow.ellipsis,
+                                        overflow:
+                                            TextOverflow.ellipsis,
                                       ),
                                     );
                                   }).toList(),
@@ -634,15 +821,19 @@ class _RelationshipSeriesPageState
                                       _selectedSeries =
                                           _series.firstWhere(
                                         (item) =>
-                                            _value(item['seriesId']) ==
+                                            _value(
+                                              item['seriesId'],
+                                            ) ==
                                             value,
                                       );
                                     });
                                   },
                                 ),
                               ),
+
                             Padding(
-                              padding: const EdgeInsets.fromLTRB(
+                              padding:
+                                  const EdgeInsets.fromLTRB(
                                 16,
                                 12,
                                 16,
@@ -651,12 +842,15 @@ class _RelationshipSeriesPageState
                               child: Text(
                                 'EPISODES',
                                 style: TextStyle(
-                                  color: kBlue.withValues(alpha: 0.75),
+                                  color: kBlue.withValues(
+                                    alpha: 0.75,
+                                  ),
                                   fontWeight: FontWeight.bold,
                                   letterSpacing: 1.2,
                                 ),
                               ),
                             ),
+
                             if (episodes.isEmpty)
                               SizedBox(
                                 height: 250,
